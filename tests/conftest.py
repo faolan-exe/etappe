@@ -1,11 +1,18 @@
 import os
 import sys
 import tempfile
+import threading
+import time
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 from werkzeug.security import generate_password_hash
+from werkzeug.serving import make_server
 
+# Server und Browser rechnen in derselben Zeitzone, sonst weicht „heute“ in der CI nachts ab
+os.environ["TZ"] = "Europe/Berlin"
+time.tzset()
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="etappe-test-")
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
 
@@ -14,6 +21,7 @@ import main  # noqa: E402
 
 PASSWORD = "ein-langes-passwort"
 HASH = generate_password_hash(PASSWORD, method="pbkdf2:sha256:1000")
+SPRINT = {"name": "S", "goal": "", "start_date": "2026-01-01", "end_date": "2026-01-14"}
 
 
 class Api:
@@ -40,6 +48,14 @@ class Api:
         return self.call("POST", "stories", {"epic_id": epic, "title": "Story", **fields})["id"]
 
 
+def sql(statement, *values):
+    connection = database.connect()
+    with connection:
+        found = connection.execute(statement, values).fetchall()
+    connection.close()
+    return found
+
+
 def new_user(name):
     connection = database.connect()
     with connection:
@@ -56,9 +72,55 @@ def api():
     connection = database.connect()
     with connection:
         connection.execute("DELETE FROM users")
+        connection.execute("DELETE FROM login_attempts")
     connection.close()
 
 
 @pytest.fixture
 def other(api):
     return new_user("zwei")
+
+
+WIDE = {"width": 1440, "height": 900}
+
+
+def iso(days):
+    return (date.today() + timedelta(days)).isoformat()
+
+
+@pytest.fixture(scope="session")
+def server():
+    http = make_server("127.0.0.1", 0, main.app, threaded=True)
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{http.server_port}"
+    http.shutdown()
+
+
+@pytest.fixture(scope="session")
+def browser():
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as play:
+        instance = play.chromium.launch()
+        yield instance
+        instance.close()
+
+
+@pytest.fixture
+def open_page(server, browser, api):
+    contexts = []
+
+    def start(route="", size=WIDE, **options):
+        context = browser.new_context(viewport=size, locale="de-DE", timezone_id=os.environ["TZ"], **options)
+        contexts.append(context)
+        page = context.new_page()
+        page.set_default_timeout(4000)
+        page.goto(f"{server}/#/{route}")
+        page.fill("input[autocomplete=username]", "eins")
+        page.fill("input[type=password]", PASSWORD)
+        page.keyboard.press("Enter")
+        page.wait_for_selector("#main h1")
+        return page
+
+    yield start
+    for context in contexts:
+        context.close()

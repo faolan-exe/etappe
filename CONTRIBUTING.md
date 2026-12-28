@@ -8,9 +8,10 @@ Etappe ist ein persönlicher Sprint-Planer zum Selbsthosten: Flask und SQLite, O
 git config core.hooksPath .githooks
 chmod +x .githooks/pre-push
 uv venv .venv && uv pip install -r requirements-dev.txt
+.venv/bin/playwright install --only-shell chromium
 ```
 
-Der Hook blockt direkte Pushes auf `main` lokal.
+Der Hook blockt direkte Pushes auf `main` lokal. Der letzte Befehl lädt den Browser für die Tests, nach einer neuen Playwright-Version einmal wiederholen. Unter Linux ergänzt `--with-deps` fehlende Systembibliotheken.
 
 ## Harte Regeln
 
@@ -22,7 +23,7 @@ Der Hook blockt direkte Pushes auf `main` lokal.
 
 ## Stack und Befehle
 
-Python 3.13, Flask, SQLite, gunicorn. Tests mit pytest, Lint mit Ruff.
+Python 3.13, Flask, SQLite, gunicorn. Tests mit pytest, die Oberfläche über Playwright ([ADR 3](docs/adr/0003-browser-tests-mit-playwright.md)), Lint mit Ruff.
 
 ```sh
 .venv/bin/python -m pytest

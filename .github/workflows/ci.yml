@@ -19,6 +19,8 @@ jobs:
         run: |
           .venv/bin/ruff check .
           for file in app/static/app.js app/static/insights.js; do node --check "$file"; done
+      - name: Browser für die Tests
+        run: .venv/bin/playwright install --with-deps --only-shell chromium
       - name: Tests
         run: .venv/bin/python -m pytest
 

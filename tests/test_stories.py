@@ -31,3 +31,23 @@ def test_order_subtasks(api, other):
     other.call("POST", "order", {"kind": "subtasks", "ids": [first, third], "moved": first}, expect=404)
     other.call("POST", "order", {"kind": "subtasks", "ids": [first, third]})
     assert subtask_ids(api, story) == [third, first, second, added]
+
+
+def test_unteraufgaben_und_loeschen(api):
+    story = api.new_story()
+    sub = api.call("POST", "subtasks", {"story_id": story, "title": "a"})["id"]
+    assert api.call("PATCH", f"subtasks/{sub}", {"done": True})["subtasks"][0]["done"] == 1
+    assert api.call("PATCH", f"subtasks/{sub}", {"done": False})["subtasks"][0]["done"] == 0
+    found = api.call("DELETE", f"epics/{api.state()['epics'][0]['id']}")
+    assert not (found["epics"] or found["stories"] or found["subtasks"])
+
+
+def test_titel_grenze(api):
+    api.call("POST", "epics", {"title": "x" * 200})
+    api.call("POST", "epics", {"title": "x" * 201}, expect=400)
+
+
+def test_story_nicht_in_fremdes_epic(api, other):
+    story = api.new_story()
+    other.new_story()
+    api.call("PATCH", f"stories/{story}", {"epic_id": other.state()["epics"][0]["id"]}, expect=404)
