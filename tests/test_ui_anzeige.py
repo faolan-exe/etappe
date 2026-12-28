@@ -124,8 +124,9 @@ def test_sprint_mit_vertipptem_jahr_faellt_auf(api, open_page):
 def test_datum_nennt_nur_fremde_jahre(api, open_page):
     page = open_page()
     set_today(page, "2026-12-28")
-    assert page.evaluate("[shortDate('2026-01-01'), shortDate('2026-12-31'), shortDate('2027-01-01'), shortDate('2025-12-31')]") == [
-        "1. Jan.", "31. Dez.", "1. Jan. 2027", "31. Dez. 2025"]
+    days = ["2026-01-01", "2026-12-31", "2027-01-01", "2025-12-31"]
+    expected = ["1. Jan.", "31. Dez.", "1. Jan. 2027", "31. Dez. 2025"]
+    assert page.evaluate("days => days.map(shortDate)", days) == expected
 
 
 @pytest.mark.parametrize(("start", "end", "expected"), [
@@ -190,7 +191,8 @@ def test_jahr_mit_zwei_ziffern_wird_nicht_als_jahr_27_gespeichert(api, open_page
     assert api.story(story)["due_date"] in (None, "2027-01-05")
 
 
-@pytest.mark.parametrize(("typed", "saved"), [("05012027", "2027-01-05"), ("050127", "2027-01-05"), ("15122031", "2031-12-15")])
+@pytest.mark.parametrize(("typed", "saved"), [
+    ("05012027", "2027-01-05"), ("050127", "2027-01-05"), ("15122031", "2031-12-15")])
 @pytest.mark.parametrize("leave", ["Tab", "Enter", "Escape"])
 def test_getipptes_datum_wird_einmal_gesendet(api, open_page, typed, saved, leave):
     story = api.new_story(due_date="2026-10-20")
@@ -252,10 +254,11 @@ def test_jahr_mit_zwei_ziffern_in_den_dialogen(api, open_page):
     expect(page.locator("dialog")).to_have_count(0)
     assert by_title(api, "Neu")["due_date"] == "2027-01-05"
     page.get_by_role("button", name="Sprint planen").click()
-    page.get_by_label("Start", exact=True).focus()
+    start, end = (page.get_by_label(name, exact=True) for name in ("Start", "Ende"))
+    start.focus()
     page.keyboard.type("050127", delay=30)
     page.get_by_label("Name", exact=True).focus()
-    assert (page.get_by_label("Start", exact=True).input_value(), page.get_by_label("Ende", exact=True).input_value()) == ("2027-01-05", "2027-01-18")
+    assert (start.input_value(), end.input_value()) == ("2027-01-05", "2027-01-18")
     page.get_by_role("button", name="Sprint anlegen").click()
     expect(page.locator("dialog")).to_have_count(0)
     assert api.state()["sprints"][0]["start_date"] == "2027-01-05"
@@ -358,7 +361,8 @@ def test_ausgeblendete_neue_story_wird_gemeldet(api, open_page, way, size):
     page.keyboard.press("Enter")
     expect(page.locator("#toast")).to_contain_text("Filter")
     key = f"ET-{by_title(api, 'Neu dabei')['id']}"
-    expect(page.get_by_role("status")).to_have_text(f"{key} angelegt, aber vom Filter ausgeblendet. Filter zurücksetzen möglich.")
+    expect(page.get_by_role("status")).to_have_text(
+        f"{key} angelegt, aber vom Filter ausgeblendet. Filter zurücksetzen möglich.")
     page.locator("#toast button", has_text="Filter zurücksetzen").click()
     expect(page.locator("#main .title", has_text="Neu dabei")).to_have_count(1)
     assert page.locator("#filter-text").input_value() == ""
