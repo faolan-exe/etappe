@@ -383,3 +383,331 @@ def test_geloeschte_unteraufgabe_bleibt_nicht_unter_dem_fokus_stehen(api, open_p
     page.evaluate("load()")
     expect(area.locator(".subs li")).to_have_count(1)
     assert focused(page) == ["Unteraufgabe", "b"]
+
+
+# Zurück bei offenem Dialog
+
+def view(page):
+    return page.url.split("#")[1]
+
+
+def test_zurueck_schliesst_zuerst_den_dialog(api, open_page):
+    stories(api, "A")
+    page = open_page()
+    page.keyboard.press("3")
+    page.keyboard.press("c")
+    page.go_back()
+    expect(page.locator("dialog")).to_have_count(0)
+    assert view(page) == "/backlog"
+    page.go_back()
+    expect(page.locator("#main h1")).to_have_text("Übersicht")
+    page.go_forward()
+    expect(page.locator("#main h1")).to_have_text("Backlog")
+
+
+def test_zurueck_fragt_bei_geaenderten_eingaben(api, open_page):
+    stories(api, "A")
+    page = open_page()
+    page.keyboard.press("3")
+    page.keyboard.press("c")
+    title = page.get_by_role("dialog", name="Neue Story").locator("input").first
+    title.fill("Lange überlegt")
+    question = page.get_by_role("dialog", name="Eingaben verwerfen?")
+    for _ in range(2):
+        page.go_back()
+        expect(question).to_be_visible()
+        page.wait_for_timeout(100)
+        page.go_back()  # Zurück in der Rückfrage heißt weiter bearbeiten
+        expect(question).to_have_count(0)
+        expect(title).to_have_value("Lange überlegt")
+        page.wait_for_timeout(100)
+    page.go_back()
+    page.get_by_role("button", name="Verwerfen").click()
+    expect(page.locator("dialog")).to_have_count(0)
+    page.wait_for_timeout(100)
+    assert view(page) == "/backlog"
+    page.go_back()
+    expect(page.locator("#main h1")).to_have_text("Übersicht")
+
+
+@pytest.mark.parametrize("close", ["Kreuz", "Esc", "Anlegen", "Daneben"])
+def test_nach_dem_schliessen_verschluckt_nichts_das_zurueck(api, open_page, close):
+    stories(api, "A")
+    page = open_page()
+    page.keyboard.press("3")
+    for _ in range(2):
+        page.keyboard.press("c")
+        if close == "Kreuz":
+            page.get_by_role("button", name="Schließen").click()
+        elif close == "Esc":
+            page.keyboard.press("Escape")
+        elif close == "Daneben":
+            page.mouse.click(20, 500)
+        else:
+            page.keyboard.type("Neu")
+            page.keyboard.press("Enter")
+        expect(page.locator("dialog")).to_have_count(0)
+        page.wait_for_timeout(100)
+    assert view(page) == "/backlog"
+    page.go_back()
+    expect(page.locator("#main h1")).to_have_text("Übersicht")
+    page.go_forward()
+    expect(page.locator("#main h1")).to_have_text("Backlog")
+    # Der Eintrag des Dialogs liegt noch davor, führt aber nirgends hin
+    page.evaluate("history.forward()")
+    page.wait_for_timeout(200)
+    page.go_back()
+    expect(page.locator("#main h1")).to_have_text("Übersicht")
+
+
+def test_zwei_dialoge_uebereinander(api, open_page):
+    stories(api, "A")
+    page = open_page(f"epic/{api.state()['epics'][0]['id']}", PHONE)
+    here = view(page)
+    page.locator("#main .issue .title").click()
+    page.get_by_role("button", name="Story löschen").click()
+    expect(page.locator("dialog")).to_have_count(2)
+    page.go_back()
+    expect(page.locator("dialog")).to_have_count(1)
+    expect(page.locator("dialog").get_by_label("Titel")).to_be_visible()
+    page.wait_for_timeout(100)
+    page.go_back()
+    expect(page.locator("dialog")).to_have_count(0)
+    assert view(page) == here and len(api.state()["stories"]) == 1
+
+
+def test_zurueck_speichert_die_story_auf_dem_handy(api, open_page):
+    story = api.new_story()
+    page = open_page("backlog", PHONE)
+    page.locator("#main .issue .title").click()
+    dialog = page.locator("dialog")
+    dialog.locator("textarea").nth(1).fill("Eine halbe Stunde getippt")
+    dialog.get_by_label("Fällig am").focus()
+    page.keyboard.type("050127", delay=30)
+    page.go_back()
+    expect(dialog).to_have_count(0)
+    page.wait_for_timeout(300)
+    assert view(page) == "/backlog"
+    assert (api.story(story)["notes"], api.story(story)["due_date"]) == ("Eine halbe Stunde getippt", "2027-01-05")
+
+
+def test_epic_anlegen_hinterlaesst_keinen_toten_eintrag(api, open_page):
+    page = open_page()
+    page.keyboard.press("3")
+    page.keyboard.press("1")
+    page.get_by_role("button", name="Epic", exact=True).click()
+    page.locator("dialog input").first.fill("Neu")
+    page.keyboard.press("Enter")
+    expect(page.locator("#main h1")).to_have_text("Neu")
+    page.wait_for_timeout(100)
+    assert view(page).startswith("/epic/")
+    for title in ("Übersicht", "Backlog"):
+        page.go_back()
+        expect(page.locator("#main h1")).to_have_text(title)
+
+
+def test_suche_hinterlaesst_keinen_toten_eintrag(api, open_page):
+    api.call("POST", "epics", {"title": "Ziel"})
+    page = open_page("backlog")
+    page.keyboard.press("/")
+    page.keyboard.type("Ziel")
+    page.keyboard.press("Enter")
+    expect(page.locator("#main h1")).to_have_text("Ziel")
+    page.wait_for_timeout(100)
+    page.go_back()
+    expect(page.locator("#main h1")).to_have_text("Backlog")
+
+
+def test_neuladen_bei_offenem_dialog(api, open_page):
+    stories(api, "A")
+    page = open_page()
+    page.keyboard.press("3")
+    page.keyboard.press("c")
+    page.reload()
+    page.wait_for_selector("#main h1")
+    page.wait_for_timeout(200)
+    assert view(page) == "/backlog" and page.locator("dialog").count() == 0
+    page.go_back()
+    expect(page.locator("#main h1")).to_have_text("Übersicht")
+
+
+def test_zurueck_nach_abgelaufener_sitzung(api, open_page):
+    stories(api, "A")
+    page = open_page()
+    page.keyboard.press("3")
+    page.keyboard.press("c")
+    page.locator("dialog input").first.fill("Bleibt")
+    page.context.clear_cookies()
+    page.get_by_role("button", name="Story anlegen").click()
+    page.wait_for_selector("input[autocomplete=username]")
+    page.wait_for_timeout(100)
+    page.fill("input[autocomplete=username]", "eins")
+    page.fill("input[type=password]", PASSWORD)
+    page.keyboard.press("Enter")
+    expect(page.locator("dialog input").first).to_have_value("Bleibt")
+    page.wait_for_timeout(100)
+    page.go_back()
+    page.get_by_role("button", name="Verwerfen").click()
+    expect(page.locator("dialog")).to_have_count(0)
+    page.wait_for_timeout(100)
+    assert view(page) == "/backlog"
+    page.go_back()
+    expect(page.locator("#main h1")).to_have_text("Übersicht")
+
+
+def test_dialog_gleich_nach_dem_schliessen_wieder_oeffnen(api, open_page):
+    """Der Verlauf räumt den alten Eintrag erst kurz danach auf. Das darf den neuen Dialog nicht treffen."""
+    stories(api, "A")
+    page = open_page()
+    page.keyboard.press("3")
+    page.evaluate("""async () => {
+        captureSheet();
+        for (let round = 0; round < 5; round += 1) {
+            const dialog = document.querySelector("dialog");
+            const closed = new Promise((done) => dialog.addEventListener("close", done));
+            dialog.close();
+            await closed;
+            captureSheet();
+        }
+    }""")
+    page.wait_for_timeout(300)
+    expect(page.locator("dialog")).to_have_count(1)
+    page.go_back()
+    expect(page.locator("dialog")).to_have_count(0)
+    page.wait_for_timeout(100)
+    page.go_back()
+    expect(page.locator("#main h1")).to_have_text("Übersicht")
+
+
+def test_ansicht_wechseln_gleich_nach_dem_schliessen(api, open_page):
+    stories(api, "A")
+    page = open_page()
+    page.keyboard.press("3")
+    page.keyboard.press("c")
+    page.evaluate("""async () => {
+        const dialog = document.querySelector("dialog");
+        const closed = new Promise((done) => dialog.addEventListener("close", done));
+        dialog.close();
+        await closed;
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "2" }));
+    }""")
+    expect(page.locator("#main h1")).to_have_text("Sprint")
+    page.wait_for_timeout(200)
+    assert view(page) == "/sprint"
+    page.go_back()
+    expect(page.locator("#main h1")).to_have_text("Backlog")
+
+
+def test_epic_loeschen_hinterlaesst_keinen_toten_eintrag(api, open_page):
+    epic = api.call("POST", "epics", {"title": "Weg"})["id"]
+    page = open_page()
+    page.keyboard.press("3")
+    page.goto(page.url.split("#")[0] + f"#/epic/{epic}")
+    page.get_by_role("button", name="Epic bearbeiten").click()
+    page.get_by_role("button", name="Epic löschen").click()
+    page.get_by_role("dialog", name="Epic löschen?").get_by_role("button", name="Epic löschen").click()
+    expect(page.locator("dialog")).to_have_count(0)
+    expect(page.locator("#main h1")).to_have_text("Übersicht")
+    assert view(page) == "/"
+    page.go_back()
+    expect(page.locator("#main h1")).to_have_text("Backlog")
+
+
+def test_adresse_bei_offenem_dialog_getippt(api, open_page):
+    stories(api, "A")
+    page = open_page()
+    page.keyboard.press("3")
+    page.keyboard.press("c")
+    page.evaluate("location.hash = '#/sprint'")
+    expect(page.locator("dialog")).to_have_count(0)
+    expect(page.locator("#main h1")).to_have_text("Sprint")
+    for title in ("Backlog", "Übersicht"):
+        page.go_back()
+        expect(page.locator("#main h1")).to_have_text(title)
+        page.wait_for_timeout(100)
+
+
+# Schmale Fenster
+
+LONG = "Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichenverordnung"
+
+
+@pytest.fixture
+def crowded(api):
+    """Überall lange Wörter ohne Trennstelle."""
+    api.call("POST", "sprints", {"name": LONG, "goal": LONG, "start_date": "2025-12-20", "end_date": "2026-01-05"})
+    api.call("POST", f"sprints/{api.state()['sprints'][0]['id']}/close", {})
+    api.call("POST", "sprints", {"name": LONG, "goal": LONG * 2, "start_date": iso(-3), "end_date": iso(400)})
+    for column in api.state()["columns"]:
+        api.call("PATCH", f"columns/{column['id']}", {"name": LONG[:40], "wip_limit": 1})
+    for status in ("focus", "paused", "done", "backlog"):
+        epic = api.call("POST", "epics", {"title": f"{LONG} {status}", "description": LONG * 3, "status": status})["id"]
+        columns = [column["id"] for column in api.state()["columns"]]
+        for column, in_sprint in [*((column, True) for column in columns), (columns[0], False)]:
+            story = api.call("POST", "stories", {
+                "epic_id": epic, "title": LONG * 2, "notes": LONG * 4, "in_sprint": in_sprint, "column_id": column,
+                "points": 100, "priority": 1, "due_date": "2025-12-01" if in_sprint else "2099-12-31"})["id"]
+            for title in (LONG, "kurz"):
+                api.call("POST", "subtasks", {"story_id": story, "title": title})
+    return api
+
+
+TOO_WIDE = """() => {
+    const limit = document.documentElement.clientWidth;
+    const wide = [...document.querySelectorAll("body *")].filter((node) => {
+        const box = node.getBoundingClientRect();
+        return box.width && (box.right > limit + 1 || box.left < -1) && !node.closest(".board, .lanes, #said");
+    });
+    const scrolled = [...document.querySelectorAll("dialog, #aside")]
+        .filter((node) => node.scrollWidth > node.clientWidth);
+    const names = (nodes) => nodes.slice(0, 5).map((node) => `${node.tagName}.${node.className}`);
+    return [Math.max(0, document.documentElement.scrollWidth - innerWidth), names(wide), names(scrolled)];
+}"""
+FITS = [0, [], []]
+
+
+@pytest.mark.parametrize("width", [320, 390, 700, 900, 1200])
+@pytest.mark.parametrize("route", ["", "sprint", "lanes", "backlog", "epic", "settings"])
+def test_lange_woerter_schieben_nichts_ueber_den_rand(crowded, open_page, route, width):
+    path = {"lanes": "sprint", "epic": f"epic/{crowded.state()['epics'][0]['id']}"}.get(route, route)
+    page = open_page(path, {"width": width, "height": 800})
+    if route == "lanes":
+        page.locator("#lanes").click()
+    if route == "backlog":
+        page.locator("details:not([open]) summary").first.click()
+    if route == "sprint":
+        page.locator(".quick-open").first.click()
+    assert page.evaluate(TOO_WIDE) == FITS
+
+
+def test_lange_woerter_in_den_dialogen(crowded, open_page):
+    page = open_page(f"epic/{crowded.state()['epics'][0]['id']}", {"width": 320, "height": 700})
+    for call in ("openStory(state.stories[0].id)", "captureSheet()", "epicSheet()", "epicSheet(state.epics[0])",
+                 "columnSheet(state.columns[0])", "deleteColumnSheet(state.columns[0])", "sprintSheet(activeSprint())",
+                 "closeSheet(activeSprint())", "helpSheet()", "searchSheet()",
+                 "confirmSheet('Löschen?', state.epics[0].title, 'Weg', () => null)"):
+        page.evaluate(f"{{ {call}; }}")
+        dialog = page.locator("dialog")
+        if call.startswith("closeSheet"):
+            dialog.get_by_role("button", name="Nächster Sprint").click()
+        if call.startswith("searchSheet"):
+            page.keyboard.type("donau")
+            expect(dialog.locator(".hits li").nth(5)).to_be_visible()
+        assert (call, page.evaluate(TOO_WIDE)) == (call, FITS)
+        page.evaluate("document.querySelector('dialog').close()")
+        expect(dialog).to_have_count(0)
+
+
+def test_lange_woerter_in_hinweisen_und_meldung(crowded, open_page):
+    page = open_page(f"epic/{crowded.state()['epics'][0]['id']}", {"width": 320, "height": 700})
+    page.route("**/api/**", lambda route: route.abort())
+    page.fill("#quick-story", LONG)
+    page.keyboard.press("Enter")
+    page.fill("#quick-story", LONG)
+    page.keyboard.press("Enter")
+    expect(page.locator("#main .unsaved")).to_have_count(1)
+    page.evaluate("toast('„' + state.epics[0].title + '“ gelöscht', () => {})")
+    assert page.evaluate(TOO_WIDE) == FITS
+    page.evaluate("showLogin()")
+    page.wait_for_selector("input[autocomplete=username]")
+    assert page.evaluate(TOO_WIDE) == FITS
