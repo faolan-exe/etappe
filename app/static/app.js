@@ -32,13 +32,17 @@ const ICONS = {
   prio4: ["M6 9l6 6 6-6"],
 };
 const root = document.getElementById("app");
+const notice = document.getElementById("notice");
+const said = document.getElementById("said");
 const toastBox = document.getElementById("toast");
 let state = null;
 let dragging = false;
 let toastTimer = 0;
+let sayTimer = 0;
 let lastRoute = "";
 let pressed = false;
 let pending = false;
+let drawn = 0;
 let queue = Promise.resolve();
 let detail = null;
 let addingTo = null;
@@ -47,6 +51,7 @@ const openGroups = new Map();
 const NO_FILTER = { text: "", epic: "", priority: "", overdue: false };
 const filters = { ...NO_FILTER };
 const prefs = { panel: true, lanes: false, ...readPrefs() };
+const wide = window.matchMedia("(min-width:900px)");
 const docked = window.matchMedia("(min-width:1200px)");
 // Getippter, noch nicht gespeicherter Text. Liegt nur im Arbeitsspeicher und gehört owner.
 let drafts = new Map();
@@ -87,6 +92,37 @@ function h(tag, props, ...children) {
   return node;
 }
 
+// Weitere Klicks zählen nicht, solange die Anfrage läuft. Nach Erfolg ersetzt das Neuzeichnen den Knopf.
+function once(action) {
+  let busy = false;
+  return async () => {
+    if (busy) return;
+    busy = true;
+    busy = Boolean(await action());
+  };
+}
+
+// Formular, das gesperrt ist, solange die Anfrage läuft. submit darf das Feld liefern, in dem es danach weitergeht.
+function lockingForm(submit, ...children) {
+  const form = h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      if (form.inert) return;
+      const active = document.activeElement;
+      let next = null;
+      form.inert = true;
+      try {
+        next = await submit();
+      } finally {
+        form.inert = false;
+      }
+      if (next) next.focus();
+      else if (form.contains(active) && document.activeElement === document.body) active.focus();
+    },
+  }, children);
+  return form;
+}
+
 function icon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
@@ -100,19 +136,53 @@ function icon(name) {
 }
 
 function toast(message, undo) {
-  toastBox.replaceChildren(message);
+  toastBox.replaceChildren(h("span", null, message));
   if (undo) {
     toastBox.append(h("button", { type: "button", onclick: () => { hideToast(); undo(); } }, "Rückgängig"));
   }
+  hostToast();
   // Als Popover liegt die Meldung auch über offenen Dialogen
   toastBox.hidePopover();
   toastBox.showPopover();
+  dodge();
   clearTimeout(toastTimer);
   toastTimer = setTimeout(hideToast, undo ? 7000 : 3200);
+  // Erst leeren und später füllen, sonst sagen Screenreader eine gleiche oder gerade umgezogene Meldung nicht an
+  said.textContent = "";
+  clearTimeout(sayTimer);
+  sayTimer = setTimeout(() => { said.textContent = undo ? `${message}. Rückgängig möglich.` : message; }, 100);
 }
 
 function hideToast() {
   toastBox.hidePopover();
+}
+
+// Ein modaler Dialog sperrt alles außerhalb. Die Meldung zieht deshalb in den obersten um, ganz nach vorn,
+// damit sie per Tastatur schnell erreichbar ist.
+function hostToast() {
+  const host = [...document.querySelectorAll("dialog[open]")].at(-1) || document.body;
+  if (notice.parentNode === host) return;
+  const shown = toastBox.matches(":popover-open");
+  said.textContent = "";
+  host.prepend(notice);
+  if (shown) toastBox.showPopover();
+  dodge();
+}
+
+// Schmale Fenster: Die Meldung rückt so weit hoch, bis sie keinen Knopf und keine Eingabe verdeckt.
+// Breite Fenster und Dialoge haben einen festen freien Platz, siehe style.css.
+function dodge() {
+  toastBox.style.marginBottom = "";
+  if (wide.matches || notice.parentNode !== document.body || !toastBox.matches(":popover-open")) return;
+  const box = toastBox.getBoundingClientRect();
+  const gap = 8;
+  let top = box.top;
+  const taken = [...root.querySelectorAll(".btn, .quick-open, .quick, .quick-add")].map((node) => node.getBoundingClientRect())
+    .filter((rect) => rect.height && rect.left < box.right && rect.right > box.left).sort((a, b) => b.bottom - a.bottom);
+  for (const rect of taken) {
+    if (rect.top < top + box.height + gap && rect.bottom + gap > top) top = rect.top - gap - box.height;
+  }
+  if (top > 0) toastBox.style.marginBottom = `${box.top - top}px`;
 }
 
 async function api(method, path, data) {
@@ -149,11 +219,13 @@ function resume() {
     dialog.question = null;
     document.body.append(dialog);
     dialog.showModal();
+    hostToast();
   }
   drafts.forEach((draft) => saveDraft(draft));
 }
 
 function forget() {
+  hideToast();
   drafts = new Map();
   parked = [];
   reopen = detail = addingTo = owner = null;
@@ -267,6 +339,8 @@ async function retry(list) {
   }
   render();
   for (const draft of list) {
+    // Ein zweiter Klick währenddessen legt nichts doppelt an
+    if (draft.path && drafts.get(draft.key) !== draft) continue;
     if (draft.path) create(draft.key, { story: draft.story, epic: draft.epic }, draft.path, draft.data);
     else saveDraft(draft, true);
   }
@@ -399,8 +473,18 @@ function matches(story) {
 
 const filtering = () => Boolean(filters.text.trim() || filters.epic || filters.priority || filters.overdue);
 
-// Ändert Spalte oder Sprint und bietet an, genau das wieder zurückzunehmen
-function offerUndo(before, changes) {
+// Wo eine Story gerade liegt, mit den Nachbarn in Sprint, Spalte und Epic
+function placeOf(story) {
+  const inSprint = inActiveSprint(story);
+  const planned = inSprint ? sprintStories(activeSprint()) : [];
+  return {
+    id: story.id, column_id: story.column_id, in_sprint: inSprint, done_at: story.done_at, sprint: idsOf(planned),
+    column: idsOf(planned.filter((other) => other.column_id === story.column_id)), epic: idsOf(storiesOf(story.epic_id)),
+  };
+}
+
+// Bietet an, einen Wechsel von Spalte oder Sprint zurückzunehmen. sorted: Dabei hat sich auch der Platz im Epic geändert.
+function offerUndo(before, changes, sorted) {
   const undo = {};
   if ("column_id" in changes && changes.column_id !== before.column_id) undo.column_id = before.column_id;
   if ("in_sprint" in changes && changes.in_sprint !== before.in_sprint) undo.in_sprint = before.in_sprint;
@@ -408,12 +492,39 @@ function offerUndo(before, changes) {
   const story = storyOf(before.id);
   if (!story) return;
   const place = "in_sprint" in undo ? (changes.in_sprint ? "im Sprint" : "im Backlog") : `in „${columnOf(story).name}“`;
-  toast(`${storyKey(story)} ist jetzt ${place}`, () => send("PATCH", `stories/${story.id}`, undo));
+  toast(`${storyKey(story)} ist jetzt ${place}`, () => takeBack(before, undo, sorted));
+}
+
+// Eine einzige Anfrage, damit nie nur ein Teil zurückgenommen ist. Die Reihenfolge baut auf dem aktuellen
+// Stand auf, was sich inzwischen sonst geändert hat, bleibt also.
+async function takeBack(before, undo, sorted) {
+  await queue;
+  if (!state) return;
+  const story = storyOf(before.id);
+  const data = { kind: "board", ids: before.in_sprint && activeSprint() ? sprintOrder(before) : [], moved: before.id, ...undo };
+  if (sorted && story) Object.assign(data, { kind: "stories", board: data.ids, ids: putBack(idsOf(storiesOf(story.epic_id)), before.epic, before.id) });
+  if ("column_id" in undo && before.done_at && story?.status !== "done") data.done_at = before.done_at;
+  let failure = null;
+  await send("POST", "order", data, (error) => { failure = error; });
+  // Kam die Anfrage gar nicht durch, bleibt das Angebot stehen
+  if (failure && state && !(failure.status < 500)) toast(failure.message, () => takeBack(before, undo, sorted));
+}
+
+const putBack = (all, old, id) => mergeOrder(all, old.filter((other) => other === id || all.includes(other)), id);
+
+// Der Platz in der Spalte zählt. Der in der gesamten Sprint-Liste gilt nur, wenn er dazu passt.
+function sprintOrder(before) {
+  const all = idsOf(sprintStories(activeSprint()));
+  const column = before.column.filter((id) => id === before.id || (all.includes(id) && storyOf(id).column_id === before.column_id));
+  const order = putBack(all, before.sprint, before.id);
+  return order.filter((id) => column.includes(id)).join() === column.join() ? order : putBack(all, column, before.id);
 }
 
 async function moveStory(story, changes) {
-  const before = { id: story.id, column_id: story.column_id, in_sprint: inActiveSprint(story) };
-  if (await send("PATCH", `stories/${story.id}`, changes)) offerUndo(before, changes);
+  const before = placeOf(story);
+  const result = await send("PATCH", `stories/${story.id}`, changes);
+  if (result) offerUndo(before, changes);
+  return result;
 }
 
 function selectBox(options, selected, props) {
@@ -472,7 +583,7 @@ function storyCard(story) {
     storyFacts(story),
     following && h("button", {
       class: "mini", type: "button", title: `Nach „${following.name}“`, "aria-label": `${story.title} nach ${following.name}`,
-      onclick: () => moveStory(story, { column_id: following.id }),
+      onclick: once(() => moveStory(story, { column_id: following.id })),
     }, icon("next"))));
 }
 
@@ -494,7 +605,7 @@ function storyRow(story, options = {}) {
       activeSprint() && (inSprint || story.status !== "done") && h("button", {
         class: "mini", type: "button", title: inSprint ? "Aus dem Sprint nehmen" : "In den Sprint",
         "aria-label": inSprint ? `${story.title} aus dem Sprint nehmen` : `${story.title} in den Sprint`,
-        onclick: () => moveStory(story, { in_sprint: !inSprint }),
+        onclick: once(() => moveStory(story, { in_sprint: !inSprint })),
       }, icon(inSprint ? "out" : "into")))),
   subs.length > 0 && subList(story.id, subs.map((sub) => h("li", { class: sub.done ? "done" : "", "data-id": sub.id },
     subs.length > 1 && subGrip(sub, `grip-${sub.id}`), subCheck(sub), h("span", null, sub.title)))));
@@ -534,9 +645,9 @@ function sortable(node, zone, options = {}) {
       const moved = Number(event.item.dataset.id);
       const visible = [...event.to.children].map((child) => Number(child.dataset.id)).filter(Boolean);
       const story = target.kind === "board" || target.kind === "stories" ? storyOf(moved) : null;
-      const before = story && { id: story.id, column_id: story.column_id, in_sprint: inActiveSprint(story) };
+      const before = story && placeOf(story);
       const data = { kind: target.kind, ids: mergeOrder(target.ids, visible, moved), moved, ...target.set };
-      if (await send("POST", "order", data) && before) offerUndo(before, target.set || {});
+      if (await send("POST", "order", data) && before) offerUndo(before, target.set || {}, target.kind === "stories");
     },
   });
   return node;
@@ -843,17 +954,14 @@ function settingsView() {
           `${Object.fromEntries(CATEGORIES)[column.category]}${column.wip_limit === null ? "" : `, Limit ${column.wip_limit}`}`)),
         h("button", { class: "mini", type: "button", "aria-label": `Spalte ${column.name} bearbeiten`, onclick: () => columnSheet(column) }, icon("edit"))))),
       h("div", null, h("button", { class: "btn", type: "button", onclick: () => columnSheet() }, icon("plus"), "Spalte"))),
-    h("section", null, h("form", {
-      onsubmit: async (event) => {
-        event.preventDefault();
-        try {
-          await api("POST", "password", { current: current.value, new: fresh.value });
-          event.target.reset();
-          toast("Passwort geändert. Andere Geräte sind abgemeldet.");
-        } catch (error) {
-          toast(error.message);
-        }
-      },
+    h("section", null, lockingForm(async () => {
+      try {
+        await api("POST", "password", { current: current.value, new: fresh.value });
+        current.value = fresh.value = "";
+        toast("Passwort geändert. Andere Geräte sind abgemeldet.");
+      } catch (error) {
+        toast(error.message);
+      }
     }, h("h2", null, "Passwort ändern"),
     h("input", { type: "text", autocomplete: "username", value: state.user, hidden: true }),
     h("label", null, "Aktuelles Passwort", current),
@@ -926,11 +1034,13 @@ function sheet(title, content, { onclose, ask = true } = {}) {
       return;
     }
     dialog.question?.close();
+    hostToast();
     dialog.remove();
     if (onclose) onclose();
   });
   document.body.append(dialog);
   dialog.showModal();
+  hostToast();
   return dialog;
 }
 
@@ -940,20 +1050,15 @@ function dismiss(dialog) {
   if (!dialog.touched()) dialog.close();
   else if (!dialog.question?.open) {
     dialog.question = confirmSheet("Eingaben verwerfen?", "Was du hier eingegeben hast, ist noch nicht gespeichert.", "Verwerfen",
-      () => dialog.close(), "Weiter bearbeiten");
+      () => { dialog.question.close(); dialog.close(); }, "Weiter bearbeiten");
   }
 }
 
+// Bleibt offen, bis action etwas liefert. Nach einem Fehler geht es also gleich noch einmal.
 function confirmSheet(title, message, label, action, stay) {
-  const dialog = sheet(title, h("div", { class: "form" }, h("p", null, message),
+  const dialog = sheet(title, lockingForm(async () => { if (await action()) dialog.close(); }, h("p", null, message),
     stay && h("button", { class: "btn primary", type: "button", onclick: () => dialog.close() }, stay),
-    h("button", {
-      class: "btn danger", type: "button",
-      onclick: async () => {
-        dialog.close();
-        await action();
-      },
-    }, label)));
+    h("button", { class: "btn danger" }, label)));
   return dialog;
 }
 
@@ -969,16 +1074,13 @@ function epicSheet(epic) {
       colors.querySelectorAll("button").forEach((button) => button.setAttribute("aria-pressed", String(button === event.currentTarget)));
     },
   })));
-  const dialog = sheet(epic ? "Epic bearbeiten" : "Neues Epic", h("form", {
-    onsubmit: async (event) => {
-      event.preventDefault();
-      const data = { title: title.value, description: description.value, color };
-      if (!epic) data.status = status;
-      const result = await send(epic ? "PATCH" : "POST", epic ? `epics/${epic.id}` : "epics", data);
-      if (!result) return;
-      dialog.close();
-      if (!epic) location.hash = `#/epic/${result.id}`;
-    },
+  const dialog = sheet(epic ? "Epic bearbeiten" : "Neues Epic", lockingForm(async () => {
+    const data = { title: title.value, description: description.value, color };
+    if (!epic) data.status = status;
+    const result = await send(epic ? "PATCH" : "POST", epic ? `epics/${epic.id}` : "epics", data);
+    if (!result) return;
+    dialog.close();
+    if (!epic) location.hash = `#/epic/${result.id}`;
   },
   h("label", null, "Titel", title),
   h("label", null, "Beschreibung", description),
@@ -1024,25 +1126,22 @@ function captureSheet() {
   const inSprint = h("input", { type: "checkbox" });
   inSprint.checked = location.hash === "#/sprint";
   const more = h("input", { type: "checkbox" });
-  const dialog = sheet("Neue Story", h("form", {
-    onsubmit: async (event) => {
-      event.preventDefault();
-      lastEpic = Number(epic.value);
-      const data = {
-        title: title.value, epic_id: lastEpic, in_sprint: Boolean(activeSprint()) && inSprint.checked, notes: notes.value,
-        priority: Number(priority.value), points: points.value === "" ? null : Number(points.value), due_date: due.value || null,
-      };
-      const result = await send("POST", "stories", data);
-      if (!result) return;
-      toast(`ET-${result.id} angelegt`);
-      if (!more.checked) {
-        dialog.close();
-        return;
-      }
-      title.value = notes.value = points.value = due.value = "";
-      dialog.settled();
-      title.focus();
-    },
+  const dialog = sheet("Neue Story", lockingForm(async () => {
+    lastEpic = Number(epic.value);
+    const data = {
+      title: title.value, epic_id: lastEpic, in_sprint: Boolean(activeSprint()) && inSprint.checked, notes: notes.value,
+      priority: Number(priority.value), points: points.value === "" ? null : Number(points.value), due_date: due.value || null,
+    };
+    const result = await send("POST", "stories", data);
+    if (!result) return null;
+    toast(`ET-${result.id} angelegt`);
+    if (!more.checked) {
+      dialog.close();
+      return null;
+    }
+    title.value = notes.value = points.value = due.value = "";
+    dialog.settled();
+    return title;
   },
   h("label", null, "Titel", title),
   h("label", null, "Epic", epic),
@@ -1082,6 +1181,15 @@ function closeDetail() {
   detail = null;
   flush();
   render();
+}
+
+// Hinter die letzte der früheren Vorgängerinnen, die es noch gibt. Scheitert es, bleibt der Text als Hinweis stehen.
+async function restoreSub(storyId, title, done, earlier) {
+  await queue;
+  if (!state) return;
+  const left = idsOf(subsOf(storyId));
+  const after = earlier.filter((id) => left.includes(id)).at(-1) ?? null;
+  create(Symbol(title), { story: storyId }, "subtasks", { story_id: storyId, title, done, after });
 }
 
 // Liefert die Ansicht, flush zum Speichern offener Eingaben und refresh zum Nachziehen von Änderungen
@@ -1125,9 +1233,18 @@ function storyDetail(id, close) {
   const dates = h("p", { class: "muted small" });
   const subs = subList(id);
   const subCount = h("span", { class: "muted num small" });
-  const removeSub = (sub) => send("DELETE", `subtasks/${sub.id}`, undefined, (error) => {
-    if (!error) dropDrafts((draft) => draft.table === "subtasks" && draft.id === sub.id);
-  });
+  const removeSub = async (sub) => {
+    await queue; // Titel und Haken können noch unterwegs sein
+    const items = state ? subsOf(id) : [];
+    const at = items.findIndex((item) => item.id === sub.id);
+    if (at < 0) return null;
+    const title = drafts.get(`subtasks/${sub.id}/title`)?.value.trim() || items[at].title;
+    const result = await send("DELETE", `subtasks/${sub.id}`, undefined, (error) => {
+      if (!error) dropDrafts((draft) => draft.table === "subtasks" && draft.id === sub.id);
+    });
+    if (result) toast(`„${title}“ gelöscht`, () => restoreSub(id, title, Boolean(items[at].done), idsOf(items.slice(0, at))));
+    return result;
+  };
   const drawSubs = () => {
     const items = subsOf(id);
     subCount.textContent = items.length ? `${items.filter((sub) => sub.done).length} von ${items.length}` : "";
@@ -1145,7 +1262,7 @@ function storyDetail(id, close) {
           flush();
         },
       }),
-      h("button", { class: "mini", type: "button", "aria-label": `${sub.title} löschen`, onclick: () => removeSub(sub) }, icon("trash")))));
+      h("button", { class: "mini", type: "button", "aria-label": `${sub.title} löschen`, onclick: once(() => removeSub(sub)) }, icon("trash")))));
     if (held) subs.querySelector(`[data-id="${held}"] .grip`)?.focus();
   };
   const newKey = `stories/${id}/new`;
@@ -1192,8 +1309,10 @@ function storyDetail(id, close) {
       class: "btn danger", type: "button",
       onclick: () => confirmSheet("Story löschen?", `„${storyOf(id).title}“ wird mit allen Unteraufgaben endgültig gelöscht.`, "Story löschen", async () => {
         deleted = true;
-        if (await send("DELETE", `stories/${id}`, undefined, (error) => { if (!error) dropDrafts((draft) => draft.story === id); })) close();
+        const result = await send("DELETE", `stories/${id}`, undefined, (error) => { if (!error) dropDrafts((draft) => draft.story === id); });
+        if (result) close();
         else deleted = false;
+        return result;
       }),
     }, "Story löschen")));
   refresh();
@@ -1206,18 +1325,15 @@ function columnSheet(column) {
   const limit = h("input", { type: "number", min: "1", max: "99", inputmode: "numeric", placeholder: "Kein Limit", value: column?.wip_limit ?? "" });
   const place = column && state.columns.findIndex((item) => item.id === column.id) + 1;
   const position = column && selectBox(state.columns.map((_, index) => [index + 1, `${index + 1}. von links`]), place);
-  const dialog = sheet(column ? "Spalte bearbeiten" : "Neue Spalte", h("form", {
-    onsubmit: async (event) => {
-      event.preventDefault();
-      const data = { name: name.value, category, wip_limit: limit.value === "" ? null : Number(limit.value) };
-      if (!await send(column ? "PATCH" : "POST", column ? `columns/${column.id}` : "columns", data)) return;
-      if (column && Number(position.value) !== place) {
-        const ids = idsOf(state.columns).filter((id) => id !== column.id);
-        ids.splice(Number(position.value) - 1, 0, column.id);
-        if (!await send("POST", "order", { kind: "columns", ids })) return;
-      }
-      dialog.close();
-    },
+  const dialog = sheet(column ? "Spalte bearbeiten" : "Neue Spalte", lockingForm(async () => {
+    const data = { name: name.value, category, wip_limit: limit.value === "" ? null : Number(limit.value) };
+    if (!await send(column ? "PATCH" : "POST", column ? `columns/${column.id}` : "columns", data)) return;
+    if (column && Number(position.value) !== place) {
+      const ids = idsOf(state.columns).filter((id) => id !== column.id);
+      ids.splice(Number(position.value) - 1, 0, column.id);
+      if (!await send("POST", "order", { kind: "columns", ids })) return;
+    }
+    dialog.close();
   },
   h("label", null, "Name", name),
   h("div", { class: "form tight" }, segment(CATEGORIES, category, (value) => { category = value; }),
@@ -1232,11 +1348,8 @@ function deleteColumnSheet(column) {
   const count = state.stories.filter((story) => story.column_id === column.id).length;
   const others = state.columns.filter((item) => item.id !== column.id);
   const target = selectBox(others.map((item) => [item.id, item.name]), (others.find((item) => item.category === column.category) || others[0]).id);
-  const dialog = sheet("Spalte löschen?", h("form", {
-    onsubmit: async (event) => {
-      event.preventDefault();
-      if (await send("DELETE", `columns/${column.id}`, { move_to: Number(target.value) })) dialog.close();
-    },
+  const dialog = sheet("Spalte löschen?", lockingForm(async () => {
+    if (await send("DELETE", `columns/${column.id}`, { move_to: Number(target.value) })) dialog.close();
   },
   h("p", null, count ? `In „${column.name}“ ${count === 1 ? "liegt eine Story" : `liegen ${count} Stories`}, auch außerhalb des Sprints.` : `„${column.name}“ ist leer.`),
   count > 0 && h("label", null, "Stories verschieben nach", target),
@@ -1313,11 +1426,8 @@ function newSprintValues(start = isoDate()) {
 
 function sprintSheet(sprint) {
   const inputs = sprintInputs(sprint || newSprintValues());
-  const dialog = sheet(sprint ? "Sprint bearbeiten" : "Sprint planen", h("form", {
-    onsubmit: async (event) => {
-      event.preventDefault();
-      if (await send(sprint ? "PATCH" : "POST", sprint ? `sprints/${sprint.id}` : "sprints", inputs.read())) dialog.close();
-    },
+  const dialog = sheet(sprint ? "Sprint bearbeiten" : "Sprint planen", lockingForm(async () => {
+    if (await send(sprint ? "PATCH" : "POST", sprint ? `sprints/${sprint.id}` : "sprints", inputs.read())) dialog.close();
   }, inputs.nodes, h("button", { class: "btn primary" }, sprint ? "Speichern" : "Sprint anlegen")));
 }
 
@@ -1328,15 +1438,12 @@ function closeSheet(sprint) {
   const after = daysUntil(sprint.end_date) < 0 ? isoDate() : isoDate(1, parseDate(sprint.end_date));
   const inputs = sprintInputs(newSprintValues(after));
   const next = h("fieldset", { class: "form plain", hidden: true, disabled: true }, inputs.nodes);
-  const dialog = sheet("Sprint abschließen", h("form", {
-    onsubmit: async (event) => {
-      event.preventDefault();
-      const data = mode === "next" ? { carry: true, next: inputs.read() } : { carry: false };
-      if (await send("POST", `sprints/${sprint.id}/close`, data)) {
-        dialog.close();
-        toast("Sprint abgeschlossen");
-      }
-    },
+  const dialog = sheet("Sprint abschließen", lockingForm(async () => {
+    const data = mode === "next" ? { carry: true, next: inputs.read() } : { carry: false };
+    if (await send("POST", `sprints/${sprint.id}/close`, data)) {
+      dialog.close();
+      toast("Sprint abgeschlossen");
+    }
   },
   h("p", null, `${doneCount(stories)} von ${stories.length} Stories sind fertig.`),
   open > 0 && h("p", { class: "muted" }, `Wohin mit ${open === 1 ? "der offenen Story" : `den ${open} offenen Stories`}?`),
@@ -1412,6 +1519,8 @@ function render() {
   }
   window.scrollTo(0, top);
   lastRoute = route;
+  drawn = performance.now();
+  dodge();
 }
 
 function renderAside(route) {
@@ -1470,19 +1579,52 @@ async function load() {
 }
 
 window.addEventListener("hashchange", render);
+window.addEventListener("scroll", dodge, { passive: true });
+window.addEventListener("resize", dodge);
+// Wer per Tastatur bei der Meldung ist, dem verschwindet sie nicht
+toastBox.addEventListener("focusin", () => clearTimeout(toastTimer));
+toastBox.addEventListener("focusout", () => {
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, 7000);
+});
 docked.addEventListener("change", () => (detail ? closeDetail() : render()));
 
 // Solange die Maustaste gedrückt ist, wartet das Neuzeichnen. Sonst verschwindet das Ziel unter dem Klick,
 // wenn beim Verlassen eines Feldes gerade gespeichert wird.
 // Auswahlfelder und Kontextmenüs verschlucken das Loslassen, deshalb die Ausnahme und die Prüfung bei Bewegung.
+let touch = false;
 const release = () => {
   pressed = false;
   if (pending) render();
 };
-document.addEventListener("pointerdown", (event) => { pressed = event.button === 0 && !event.target.closest("input, select, textarea"); }, true);
+document.addEventListener("pointerdown", (event) => {
+  touch = event.pointerType !== "mouse";
+  pressed = event.button === 0 && !event.target.closest("input, select, textarea");
+}, true);
 for (const name of ["pointerup", "pointercancel", "contextmenu"]) document.addEventListener(name, () => setTimeout(release), true);
 document.addEventListener("pointermove", (event) => { if (pressed && !event.buttons) release(); }, true);
-document.addEventListener("click", () => { pressed = false; }, true);
+document.addEventListener("click", (event) => {
+  pressed = false;
+  if (!misclick(event)) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
+
+// Nach einem Klick rückt oft etwas anderes unter den Zeiger: die nächste Karte, der nächste Papierkorb, der Knopf
+// einer Rückfrage. Der zweite Klick eines Doppelklicks galt nicht ihm. Touch zählt Doppelklicks nicht mit (detail),
+// dort entscheidet die Zeit. late: Jemand klickt aus Ungeduld noch einmal, als die späte Antwort gerade eintrifft.
+let lastClick = { time: -Infinity, x: 0, y: 0, target: null };
+function misclick(event) {
+  if (!event.detail) return false; // Tastatur
+  const { target } = event;
+  const node = target.closest("label")?.control || target.closest("button, a, input, select, textarea, summary") || target;
+  const since = event.timeStamp - lastClick.time;
+  const near = Math.hypot(event.clientX - lastClick.x, event.clientY - lastClick.y) < 24;
+  const late = since > 400 && since < 10000 && event.timeStamp - drawn < 300;
+  const missed = near && node !== lastClick.target && (event.detail > 1 || (touch && since < 400) || late);
+  lastClick = { time: event.timeStamp, x: event.clientX, y: event.clientY, target: missed ? lastClick.target : node };
+  return missed;
+}
 
 document.addEventListener("keydown", (event) => {
   if (!state) return;
