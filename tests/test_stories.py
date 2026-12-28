@@ -1,3 +1,7 @@
+import pytest
+from conftest import sql
+
+
 def test_defaults(api):
     story = api.story(api.new_story())
     assert (story["priority"], story["due_date"], story["points"]) == (3, None, None)
@@ -51,3 +55,27 @@ def test_story_nicht_in_fremdes_epic(api, other):
     story = api.new_story()
     other.new_story()
     api.call("PATCH", f"stories/{story}", {"epic_id": other.state()["epics"][0]["id"]}, expect=404)
+
+
+@pytest.mark.parametrize("value, expect", [
+    ("1999-12-31", 400), ("2000-01-01", 200), ("2100-12-31", 200), ("2101-01-01", 400),
+    ("0027-01-05", 400), ("9999-12-31", 400)])
+def test_faelligkeit_jahre(api, value, expect):
+    story = api.new_story()
+    api.call("PATCH", f"stories/{story}", {"due_date": value}, expect=expect)
+    assert api.story(story)["due_date"] == (value if expect == 200 else None)
+    epic = api.state()["epics"][0]["id"]
+    api.call("POST", "stories", {"title": "S", "epic_id": epic, "due_date": value}, expect=expect)
+
+
+@pytest.mark.parametrize("corrected", ["2027-01-05", None])
+def test_story_mit_altem_kaputtem_datum_bleibt_bearbeitbar(api, corrected):
+    story = api.new_story()
+    sql("UPDATE stories SET due_date = '0027-01-05' WHERE id = ?", story)
+    api.call("PATCH", f"stories/{story}", {"title": "Neu", "points": 3})
+    api.call("PATCH", f"stories/{story}", {"column_id": api.columns()["Fertig"]["id"]})
+    api.call("POST", "order", {"kind": "board", "ids": [story], "moved": story,
+                               "column_id": api.columns()["To do"]["id"]})
+    assert (api.story(story)["title"], api.story(story)["due_date"]) == ("Neu", "0027-01-05")
+    api.call("PATCH", f"stories/{story}", {"due_date": corrected})
+    assert api.story(story)["due_date"] == corrected

@@ -1,9 +1,11 @@
 import os
 import sqlite3
+import time
 from pathlib import Path
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 DB_PATH = DATA_DIR / "etappe.db"
+LOCK_SECONDS = 10
 
 MIGRATIONS = [
     """
@@ -103,7 +105,7 @@ DEFAULT_COLUMNS = (("To do", "todo"), ("In Arbeit", "doing"), ("Fertig", "done")
 
 
 def connect():
-    db = sqlite3.connect(DB_PATH, timeout=10)
+    db = sqlite3.connect(DB_PATH, timeout=LOCK_SECONDS)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
     return db
@@ -115,13 +117,35 @@ def add_default_columns(db, user_id):
                     for position, (name, category) in enumerate(DEFAULT_COLUMNS, start=1)])
 
 
+def enable_wal(db):
+    """Beim Umschalten meldet SQLite „database is locked“ mitunter sofort, statt den Timeout abzuwarten."""
+    deadline = time.monotonic() + LOCK_SECONDS
+    while True:
+        try:
+            db.execute("PRAGMA journal_mode = WAL")
+            return
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY or time.monotonic() > deadline:
+                raise
+        time.sleep(0.05)
+
+
+def schema_version(db):
+    return db.execute("PRAGMA user_version").fetchone()[0]
+
+
 def migrate():
+    """Server und manage.py dürfen gleichzeitig starten: Was ansteht, entscheidet erst die Version unter der Sperre."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     db = connect()
     try:
-        db.execute("PRAGMA journal_mode = WAL")
-        version = db.execute("PRAGMA user_version").fetchone()[0]
-        for number, script in enumerate(MIGRATIONS[version:], start=version + 1):
-            db.executescript(f"BEGIN IMMEDIATE;{script};PRAGMA user_version = {number};COMMIT;")
+        enable_wal(db)
+        db.autocommit = True  # sonst schließt executescript die offene Transaktion und gibt die Sperre frei
+        while schema_version(db) < len(MIGRATIONS):
+            db.execute("BEGIN IMMEDIATE")
+            version = schema_version(db)
+            if version < len(MIGRATIONS):
+                db.executescript(f"{MIGRATIONS[version]};PRAGMA user_version = {version + 1};")
+            db.execute("COMMIT")
     finally:
         db.close()
