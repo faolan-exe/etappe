@@ -308,8 +308,8 @@ function storyRow(story, options = {}) {
         "aria-label": inSprint ? `${story.title} aus dem Sprint nehmen` : `${story.title} in den Sprint`,
         onclick: () => moveStory(story, { in_sprint: !inSprint }),
       }, icon(inSprint ? "out" : "into")))),
-  subs.length > 0 && h("ul", { class: "subs" }, subs.map((sub) =>
-    h("li", { class: sub.done ? "done" : "" }, subCheck(sub), h("span", null, sub.title)))));
+  subs.length > 0 && subList(story.id, subs.map((sub) => h("li", { class: sub.done ? "done" : "", "data-id": sub.id },
+    subs.length > 1 && subGrip(sub, `grip-${sub.id}`), subCheck(sub), h("span", null, sub.title)))));
 }
 
 // Ein Filter blendet Einträge aus. Damit die ausgeblendeten ihren Platz behalten, wird der gezogene
@@ -352,6 +352,35 @@ function sortable(node, zone, options = {}) {
     },
   });
   return node;
+}
+
+// Das gezogene Element bleibt in der Liste (fallbackOnBody), sonst läge es in den Details hinter dem Dialog.
+// pull: false, weil die Story-Listen sonst auch Unteraufgaben annehmen.
+function subList(storyId, items = []) {
+  return sortable(h("ul", { class: "subs" }, items), { kind: "subtasks", get ids() { return idsOf(subsOf(storyId)); } },
+    { group: { name: "subs", pull: false }, handle: ".grip", delay: 0, fallbackOnBody: false });
+}
+
+let movingSub = false;
+
+// Mit id behält der Griff in #main beim Neuzeichnen den Fokus
+function subGrip(sub, id) {
+  return h("button", {
+    class: "mini grip", type: "button", id, title: "Ziehen oder mit den Pfeiltasten verschieben", "aria-label": `${sub.title} verschieben`,
+    onkeydown: async (event) => {
+      const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const ids = idsOf(subsOf(sub.story_id));
+      const from = ids.indexOf(sub.id);
+      if (movingSub || !(from + step in ids)) return;
+      ids.splice(from, 1);
+      ids.splice(from + step, 0, sub.id);
+      movingSub = true;
+      await send("POST", "order", { kind: "subtasks", ids, moved: sub.id });
+      movingSub = false;
+    },
+  }, icon("grip"));
 }
 
 // Listen mit data-epic nehmen nur Stories dieses Epics an, alle anderen jede Story
@@ -855,24 +884,7 @@ function storyDetail(id, close) {
   const inSprint = h("input", { type: "checkbox", onchange: () => moveStory(storyOf(id), { in_sprint: inSprint.checked }) });
   const sprintRow = h("label", { class: "field" }, h("span", null, "Im Sprint"), inSprint);
   const dates = h("p", { class: "muted small" });
-  // Das gezogene Element bleibt in der Liste (fallbackOnBody), sonst läge es hinter dem Dialog.
-  // pull: false, weil die Story-Listen sonst auch Unteraufgaben annehmen.
-  const subs = sortable(h("ul", { class: "subs" }), { kind: "subtasks", get ids() { return idsOf(subsOf(id)); } },
-    { group: { name: "subs", pull: false }, handle: ".grip", delay: 0, fallbackOnBody: false });
-  let moving = false;
-  const moveSub = (sub) => async (event) => {
-    const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
-    if (!step) return;
-    event.preventDefault();
-    const ids = idsOf(subsOf(id));
-    const from = ids.indexOf(sub.id);
-    if (moving || !(from + step in ids)) return;
-    ids.splice(from, 1);
-    ids.splice(from + step, 0, sub.id);
-    moving = true;
-    await send("POST", "order", { kind: "subtasks", ids, moved: sub.id });
-    moving = false;
-  };
+  const subs = subList(id);
   const subCount = h("span", { class: "muted num small" });
   const drawSubs = () => {
     const items = subsOf(id);
@@ -881,10 +893,7 @@ function storyDetail(id, close) {
     const grip = document.activeElement?.closest(".grip");
     const held = subs.contains(grip) && grip.parentNode.dataset.id;
     subs.replaceChildren(...items.map((sub) => h("li", { class: sub.done ? "done" : "", "data-id": sub.id },
-      items.length > 1 && h("button", {
-        class: "mini grip", type: "button", title: "Ziehen oder mit den Pfeiltasten verschieben",
-        "aria-label": `${sub.title} verschieben`, onkeydown: moveSub(sub),
-      }, icon("grip")),
+      items.length > 1 && subGrip(sub),
       subCheck(sub),
       h("input", {
         value: sub.title, maxlength: "300", "aria-label": "Unteraufgabe",
