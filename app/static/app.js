@@ -583,6 +583,18 @@ function dateInput(value, take, props) {
   return input;
 }
 
+// Fehler am Feld: Die Eingabe bleibt stehen, bis sie stimmt, und ist solange als falsch markiert
+const faultNote = (id) => h("p", { class: "error small", id, role: "alert", hidden: true });
+
+function setFault(input, note, text) {
+  note.textContent = text;
+  note.hidden = !text;
+  for (const [name, value] of [["aria-invalid", "true"], ["aria-describedby", note.id]]) {
+    if (text) input.setAttribute(name, value);
+    else input.removeAttribute(name);
+  }
+}
+
 function statusSelect(story, place) {
   return selectBox(state.columns.map((column) => [column.id, column.name]), story.column_id, {
     class: `lozenge ${story.status}`, id: `${place}-status-${story.id}`, "aria-label": `Status von ${story.title}`,
@@ -1003,6 +1015,11 @@ function backlogView() {
 function settingsView() {
   const current = h("input", { type: "password", autocomplete: "current-password", required: true });
   const fresh = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: "12", maxlength: "256" });
+  const show = h("button", { class: "btn", type: "button", "aria-label": "Passwort anzeigen", "aria-pressed": "false", onclick: () => reveal(fresh.type === "password") }, "Anzeigen");
+  const reveal = (visible) => {
+    fresh.type = visible ? "text" : "password";
+    show.setAttribute("aria-pressed", String(visible));
+  };
   return h("div", { class: "narrow" },
     h("div", { class: "head" }, h("div", null, h("h1", null, "Einstellungen"), h("p", { class: "muted" }, `Angemeldet als ${state.user}`))),
     h("section", { class: "form" }, h("h2", null, "Daten"),
@@ -1015,6 +1032,8 @@ function settingsView() {
         h("button", { class: "mini", type: "button", "aria-label": `Spalte ${column.name} bearbeiten`, onclick: () => columnSheet(column) }, icon("edit"))))),
       h("div", null, h("button", { class: "btn", type: "button", onclick: () => columnSheet() }, icon("plus"), "Spalte"))),
     h("section", null, lockingForm(async () => {
+      // Verdeckt absenden, sonst merkt sich der Browser das Passwort als gewöhnliche Texteingabe
+      reveal(false);
       try {
         await api("POST", "password", { current: current.value, new: fresh.value });
         current.value = fresh.value = "";
@@ -1025,7 +1044,7 @@ function settingsView() {
     }, h("h2", null, "Passwort ändern"),
     h("input", { type: "text", autocomplete: "username", value: state.user, hidden: true }),
     h("label", null, "Aktuelles Passwort", current),
-    h("label", null, "Neues Passwort, mindestens 12 Zeichen", fresh),
+    h("div", { class: "reveal" }, h("label", null, "Neues Passwort, mindestens 12 Zeichen", fresh), show),
     h("div", null, h("button", { class: "btn" }, "Passwort ändern")))),
     h("button", {
       class: "btn danger", type: "button",
@@ -1256,7 +1275,8 @@ async function restoreSub(storyId, title, done, earlier) {
 function storyDetail(id, close) {
   const story = storyOf(id);
   let deleted = false;
-  const save = (data) => send("PATCH", `stories/${id}`, data);
+  let failed = null;
+  const save = (data, input) => send("PATCH", `stories/${id}`, data, (error) => { if (error) failed = input; });
   const title = h("textarea", { class: "big", rows: "1", value: story.title, maxlength: "300", "aria-label": "Titel" });
   title.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
@@ -1265,10 +1285,18 @@ function storyDetail(id, close) {
   });
   const notes = h("textarea", { value: story.notes, maxlength: "10000", placeholder: "Beschreibung hinzufügen" });
   const flush = () => { if (!deleted) saveDrafts(id); };
-  for (const [input, field] of [[title, "title"], [notes, "notes"]]) {
-    input.addEventListener("input", () => keepDraft("stories", id, field, id, input.value));
-    input.addEventListener("change", flush);
-  }
+  // Ein leerer Titel wird nie gespeichert, der letzte gültige kommt zurück
+  const flushTitle = (input, table, item) => {
+    const empty = !input.value.trim();
+    flush();
+    if (!empty || !state) return;
+    input.value = drafts.get(`${table}/${item}/title`)?.value ?? state[table].find((saved) => saved.id === item)?.title ?? "";
+    if (input.value.trim()) toast("Der Titel darf nicht leer sein. Der alte steht wieder da.");
+  };
+  title.addEventListener("input", () => keepDraft("stories", id, "title", id, title.value));
+  title.addEventListener("change", () => flushTitle(title, "stories", id));
+  notes.addEventListener("input", () => keepDraft("stories", id, "notes", id, notes.value));
+  notes.addEventListener("change", flush);
   const unsaved = h("div", { class: "form" });
   const drawUnsaved = () => {
     const focused = unsaved.contains(document.activeElement);
@@ -1280,16 +1308,22 @@ function storyDetail(id, close) {
   };
   const status = h("div");
   const epic = epicSelect(story.epic_id);
-  epic.addEventListener("change", () => save({ epic_id: Number(epic.value) }));
-  const priority = selectBox(PRIORITIES, story.priority, { onchange: () => save({ priority: Number(priority.value) }) });
+  epic.addEventListener("change", () => save({ epic_id: Number(epic.value) }, epic));
+  const priority = selectBox(PRIORITIES, story.priority, { onchange: () => save({ priority: Number(priority.value) }, priority) });
   const points = h("input", { type: "number", min: "0", max: "100", inputmode: "numeric", placeholder: "Keine" });
+  const pointsFault = faultNote(`fault-points-${id}`);
+  const checkPoints = () => setFault(points, pointsFault, points.validity.valid ? "" : "Nur ganze Zahlen von 0 bis 100.");
   points.addEventListener("change", () => {
-    if (points.checkValidity()) save({ points: points.value === "" ? null : Number(points.value) });
-    else points.reportValidity();
+    checkPoints();
+    if (points.validity.valid) save({ points: points.value === "" ? null : Number(points.value) }, points);
   });
+  // Ein einzelnes „e“ ergibt keinen Wert und deshalb auch kein change
+  points.addEventListener("blur", () => { if (points.validity.badInput) checkPoints(); });
+  const dueFault = faultNote(`fault-due-${id}`);
   const due = dateInput(story.due_date, () => {
-    const now = state && storyOf(id);
-    if (now && due.validity.valid && (due.value || null) !== now.due_date) save({ due_date: due.value || null });
+    const { valid, badInput } = due.validity;
+    setFault(due, dueFault, valid ? "" : badInput ? "Das Datum ist unvollständig." : "Nur Jahre von 2000 bis 2100.");
+    if (valid && state && !deleted) save({ due_date: due.value || null }, due);
   });
   const inSprint = h("input", { type: "checkbox", onchange: () => moveStory(storyOf(id), { in_sprint: inSprint.checked }) });
   const sprintRow = h("label", { class: "field" }, h("span", null, "Im Sprint"), inSprint);
@@ -1320,10 +1354,7 @@ function storyDetail(id, close) {
       h("input", {
         value: drafts.get(`subtasks/${sub.id}/title`)?.value ?? sub.title, maxlength: "300", "aria-label": "Unteraufgabe",
         oninput: (event) => keepDraft("subtasks", sub.id, "title", id, event.target.value),
-        onchange: (event) => {
-          if (!event.target.value.trim()) event.target.value = sub.title;
-          flush();
-        },
+        onchange: (event) => flushTitle(event.target, "subtasks", sub.id),
       }),
       h("button", { class: "mini", type: "button", "aria-label": `${sub.title} löschen`, onclick: once(() => removeSub(sub)) }, icon("trash")))));
     if (held) subs.querySelector(`[data-id="${held}"] .grip`)?.focus();
@@ -1334,7 +1365,10 @@ function storyDetail(id, close) {
     const now = state && storyOf(id);
     if (state) drawUnsaved();
     if (!now) return;
-    const sync = (input, value) => { if (input !== document.activeElement) input.value = value; };
+    // Was gerade getippt wird oder als falsch markiert ist, bleibt stehen. Was nicht ankam, springt zurück.
+    const sync = (input, value) => {
+      if ((input !== document.activeElement || input === failed) && !input.hasAttribute("aria-invalid")) input.value = value;
+    };
     // Nur bei Abweichung zuweisen, sonst springt der Cursor. Textfelder kennen kein \r.
     const show = (input, value) => { if (input.value !== value.replace(/\r\n?/g, "\n")) input.value = value; };
     show(title, drafts.get(`stories/${id}/title`)?.value ?? now.title);
@@ -1344,6 +1378,7 @@ function storyDetail(id, close) {
     sync(priority, String(now.priority));
     sync(points, now.points === null ? "" : String(now.points));
     sync(due, now.due_date || "");
+    failed = null;
     const focused = status.contains(document.activeElement);
     status.replaceChildren(statusSelect(now, "detail"));
     if (focused) status.firstChild.focus();
@@ -1366,7 +1401,7 @@ function storyDetail(id, close) {
       },
     }, newSub, h("button", { class: "btn", "aria-label": "Unteraufgabe hinzufügen" }, icon("plus")))),
     h("div", { class: "fields" }, h("h2", null, "Details"),
-      field("Epic", epic), field("Priorität", priority), field("Story Points", points), field("Fällig am", due), sprintRow),
+      field("Epic", epic), field("Priorität", priority), field("Story Points", points), pointsFault, field("Fällig am", due), dueFault, sprintRow),
     dates,
     h("div", null, h("button", {
       class: "btn danger", type: "button",
@@ -1379,7 +1414,12 @@ function storyDetail(id, close) {
       }),
     }, "Story löschen")));
   refresh();
-  return { node, flush, refresh };
+  const leave = () => {
+    const [name, note] = [["Story Points", pointsFault], ["Fälligkeit", dueFault]].find(([, item]) => !item.hidden) || [];
+    if (note && !deleted) toast(`${name} nicht gespeichert. ${note.textContent}`);
+    flush();
+  };
+  return { node, flush: leave, refresh };
 }
 
 function columnSheet(column) {
