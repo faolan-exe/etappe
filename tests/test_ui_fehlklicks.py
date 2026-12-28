@@ -145,8 +145,9 @@ def test_pfeil_per_tastatur(api, open_page):
     page = open_page("sprint")
     for name in ("A nach In Arbeit", "B nach In Arbeit", "A nach Fertig"):
         page.get_by_role("button", name=name).focus()
-        page.keyboard.press("Enter")
-    page.wait_for_timeout(300)
+        with page.expect_response("**/api/stories/*"):
+            page.keyboard.press("Enter")
+        expect(page.get_by_role("button", name=name)).to_have_count(0)
     assert (by_title(api, "A")["status"], by_title(api, "B")["status"]) == ("done", "doing")
 
 
