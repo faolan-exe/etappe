@@ -186,10 +186,10 @@ function track(stories, color) {
     node.append(h("div", { class: "bar" }, fill));
     return node;
   }
-  sorted.forEach((status, index) => {
-    if (index) node.append(h("span", { class: `leg ${status === "done" ? "done" : ""}` }));
-    node.append(h("span", { class: `stop ${status}` }));
-  });
+  // Jede Story bekommt einen gleich langen Abschnitt mit Punkt am Ende. So entspricht die gefüllte Länge dem Anteil.
+  for (const status of sorted) {
+    node.append(h("span", { class: `leg ${status === "done" ? "done" : ""}` }), h("span", { class: `stop ${status}` }));
+  }
   return node;
 }
 
