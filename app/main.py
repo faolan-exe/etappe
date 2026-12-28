@@ -309,6 +309,21 @@ def column_fields(column, story=None):
     return {"column_id": column["id"], "status": column["category"], "done_at": done_at}
 
 
+def move_fields(data, story):
+    """Wechsel der Spalte. done_at darf nur mitkommen, wenn die Story dabei fertig wird: So behält sie beim
+    Zurücknehmen ihr altes Datum."""
+    fields = {}
+    if story and "column_id" in data and data["column_id"] != story["column_id"]:
+        fields = column_fields(owned("board_columns", data["column_id"]), story)
+    if "done_at" in data:
+        if fields.get("status") != "done" or story["status"] == "done":
+            raise ValueError("Das Fertig-Datum gibt es nur beim Wechsel in eine fertige Spalte.")
+        fields["done_at"] = day(data["done_at"])
+        if fields["done_at"] > date.today().isoformat():
+            raise ValueError("Das Fertig-Datum liegt in der Zukunft.")
+    return fields
+
+
 def first_column():
     return g.db.execute("SELECT * FROM board_columns WHERE user_id = ? AND category = 'todo' ORDER BY position, id",
                         (g.user["id"],)).fetchone()
@@ -339,6 +354,7 @@ def create_story():
     data = body()
     epic = owned("epics", data.get("epic_id"))
     column = owned("board_columns", data["column_id"]) if "column_id" in data else first_column()
+    move_fields(data, None)
     with g.db:
         new_id = insert("stories", {
             "epic_id": epic["id"],
@@ -365,8 +381,9 @@ def update_story(item_id):
     if "epic_id" in data:
         fields["epic_id"] = owned("epics", data["epic_id"])["id"]
     fields.update(detail_fields(data))
-    if "column_id" in data and data["column_id"] != story["column_id"]:
-        fields.update(column_fields(owned("board_columns", data["column_id"]), story))
+    moved = move_fields(data, story)
+    if moved:
+        fields.update(moved)
         fields["board_position"] = next_position("stories", "board_position")
     if "in_sprint" in data:
         fields["sprint_id"] = sprint_target(data["in_sprint"])
@@ -384,9 +401,24 @@ def create_subtask():
         new_id = insert("subtasks", {
             "story_id": story["id"],
             "title": text(data, "title", 300, True),
+            "done": int(boolean(data.get("done", False))),
             "position": next_position("subtasks"),
         })
+        if "after" in data:
+            place_subtask(story["id"], new_id, data["after"])
     return result(id=new_id)
+
+
+def place_subtask(story_id, item_id, after):
+    """Reiht die Unteraufgabe hinter after ein, bei None ganz vorn."""
+    ids = [row["id"] for row in g.db.execute(
+        "SELECT id FROM subtasks WHERE story_id = ? AND user_id = ? AND id != ? ORDER BY position, id",
+        (story_id, g.user["id"], item_id))]
+    if after is not None and owned("subtasks", after)["id"] not in ids:
+        raise ValueError("Die Unteraufgabe gehört zu einer anderen Story.")
+    ids.insert(0 if after is None else ids.index(after) + 1, item_id)
+    for position, sub_id in enumerate(ids, start=1):
+        change("subtasks", sub_id, {"position": position})
 
 
 @app.patch("/api/subtasks/<int:item_id>")
@@ -425,23 +457,27 @@ def order():
     data = body()
     kind = choice(data.get("kind"), tuple(ORDER))
     table, column = ORDER[kind]
-    ids = data.get("ids")
-    if not isinstance(ids, list) or len(ids) > 2000:
+    orders = {column: data.get("ids")}
+    if "board" in data:  # Reihenfolge im Epic und im Board zusammen, damit Zurücknehmen ein Schritt bleibt
+        choice(kind, ("stories",))
+        orders["board_position"] = data["board"]
+    if any(not isinstance(ids, list) or len(ids) > 2000 for ids in orders.values()):
         raise ValueError("Ungültige Reihenfolge.")
     known = {row["id"] for row in g.db.execute(f"SELECT id FROM {table} WHERE user_id = ?", (g.user["id"],))}
     fields = {}
+    moved = None
     if "moved" in data:
         moved = owned(table, data["moved"])
         if table == "epics" and "status" in data:
             fields["status"] = choice(data["status"], EPIC_STATUS)
-        if table == "stories" and "column_id" in data and data["column_id"] != moved["column_id"]:
-            fields.update(column_fields(owned("board_columns", data["column_id"]), moved))
         if table == "stories" and "in_sprint" in data:
             fields["sprint_id"] = sprint_target(data["in_sprint"])
+    fields.update(move_fields(data, moved if table == "stories" else None))
     with g.db:
-        for position, item_id in enumerate(ids, start=1):
-            if number(item_id) in known:
-                change(table, item_id, {column: position})
+        for name, ids in orders.items():
+            for position, item_id in enumerate(ids, start=1):
+                if number(item_id) in known:
+                    change(table, item_id, {name: position})
         if fields:
             change(table, data["moved"], fields)
     return result()

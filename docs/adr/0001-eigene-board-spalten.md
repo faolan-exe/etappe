@@ -24,3 +24,11 @@ Das Board hatte die festen Spalten To do, In Arbeit und Fertig. Eigene Spalten s
 
 - Die Übersicht der Epics behält ihre vier festen Spalten. Sollen auch sie anpassbar werden?
 - Fällig zeigt die nächsten 14 Tage. Passt der Zeitraum?
+
+## Ergänzung vom 2026-12-28: Fertig-Datum beim Zurücknehmen
+
+„Rückgängig“ hat `done_at` auf heute gesetzt und damit Burndown und „Zuletzt fertig“ verfälscht.
+
+- Eine Anfrage darf `done_at` mitschicken, aber nur zusammen mit dem Wechsel aus einer nicht fertigen in eine fertige Spalte, über `PATCH /api/stories/<id>` oder `/api/order`. Ohne Angabe gilt wie bisher heute.
+- Das Datum muss gültig sein, in den Jahren 2000 bis 2100 liegen ([ADR 4](0004-datumsbereich.md)) und darf nicht in der Zukunft liegen. Heute ist erlaubt.
+- Alles andere lehnt der Server mit 400 ab: ohne Spaltenwechsel, mit offener Zielspalte, beim Anlegen und beim Wechsel zwischen zwei fertigen Spalten, bei dem das Datum ohnehin stehen bleibt.
