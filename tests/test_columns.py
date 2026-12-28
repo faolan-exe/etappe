@@ -1,7 +1,8 @@
 from datetime import date
 
+from conftest import SPRINT
+
 TODAY = date.today().isoformat()
-SPRINT = {"name": "S", "goal": "", "start_date": "2026-01-01", "end_date": "2026-01-14"}
 
 
 def names(api):
