@@ -73,9 +73,14 @@ def test_ungueltiger_wert_beim_schliessen_wird_gemeldet(api, open_page):
     area.get_by_label("Story Points").fill("150")
     page.get_by_role("button", name="Schließen").click()
     expect(page.locator("dialog")).to_have_count(0)
-    expect(page.locator("#toast")).to_contain_text("Story Points nicht gespeichert")
+    expect(page.locator("#toast")).to_contain_text("Story Points nicht gespeichert. Nur ganze Zahlen von 0 bis 100.")
     page.locator("#main .issue .title").click()
     expect(area.get_by_label("Story Points")).to_have_value("5")
+    area.get_by_label("Story Points").fill("150")
+    area.get_by_label("Fällig am").focus()
+    page.keyboard.type("05", delay=30)
+    page.get_by_role("button", name="Schließen").click()
+    expect(page.locator("#toast")).to_contain_text("Story Points und Fälligkeit nicht gespeichert.")
 
 
 @pytest.mark.parametrize(("typed", "message"), [

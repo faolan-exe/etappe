@@ -1569,8 +1569,10 @@ function storyDetail(id, close) {
     }, "Story löschen")));
   refresh();
   const leave = () => {
-    const [name, note] = [["Story Points", pointsFault], ["Fälligkeit", dueFault]].find(([, item]) => !item.hidden) || [];
-    if (note && !deleted) toast(`${name} nicht gespeichert. ${note.textContent}`);
+    const wrong = [["Story Points", pointsFault], ["Fälligkeit", dueFault]].filter(([, note]) => !note.hidden);
+    if (wrong.length && !deleted) {
+      toast(`${wrong.map(([name]) => name).join(" und ")} nicht gespeichert.${wrong.length > 1 ? "" : ` ${wrong[0][1].textContent}`}`);
+    }
     flush();
   };
   return { node, flush: leave, refresh };
@@ -1931,7 +1933,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && state && !editing && !dragging) load().catch(() => {});
 });
 window.addEventListener("beforeunload", (event) => {
-  if (drafts.size || parked.length || document.activeElement.unsettled || [...document.querySelectorAll("dialog")].some((dialog) => dialog.touched())) event.preventDefault();
+  if (drafts.size || parked.length || document.activeElement?.unsettled || [...document.querySelectorAll("dialog")].some((dialog) => dialog.touched())) event.preventDefault();
 });
 tieHistory(); // Nach dem Neuladen bei offenem Dialog
 load().catch((error) => {
