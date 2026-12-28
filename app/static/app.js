@@ -17,6 +17,7 @@ const ICONS = {
   trash: ["M5 7h14", "M9 7V4h6v3", "M7 7l1 13h8l1-13"],
   search: ["M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 0 0 0-13", "M15.5 15.5L20 20"],
   dots: ["M6 12h.01", "M12 12h.01", "M18 12h.01"],
+  grip: ["M9 6h.01", "M15 6h.01", "M9 12h.01", "M15 12h.01", "M9 18h.01", "M15 18h.01"],
   next: ["M5 12h14", "M13 6l6 6-6 6"],
   calendar: ["M4 6h16v14H4z", "M4 10h16", "M8 3v4", "M16 3v4"],
   subs: ["M4 5h6v6H4z", "M7 11v7h6", "M14 15h6v6h-6z"],
@@ -854,13 +855,36 @@ function storyDetail(id, close) {
   const inSprint = h("input", { type: "checkbox", onchange: () => moveStory(storyOf(id), { in_sprint: inSprint.checked }) });
   const sprintRow = h("label", { class: "field" }, h("span", null, "Im Sprint"), inSprint);
   const dates = h("p", { class: "muted small" });
-  const subs = h("ul", { class: "subs" });
+  // Das gezogene Element bleibt in der Liste (fallbackOnBody), sonst läge es hinter dem Dialog.
+  // pull: false, weil die Story-Listen sonst auch Unteraufgaben annehmen.
+  const subs = sortable(h("ul", { class: "subs" }), { kind: "subtasks", get ids() { return idsOf(subsOf(id)); } },
+    { group: { name: "subs", pull: false }, handle: ".grip", delay: 0, fallbackOnBody: false });
+  let moving = false;
+  const moveSub = (sub) => async (event) => {
+    const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const ids = idsOf(subsOf(id));
+    const from = ids.indexOf(sub.id);
+    if (moving || !(from + step in ids)) return;
+    ids.splice(from, 1);
+    ids.splice(from + step, 0, sub.id);
+    moving = true;
+    await send("POST", "order", { kind: "subtasks", ids, moved: sub.id });
+    moving = false;
+  };
   const subCount = h("span", { class: "muted num small" });
   const drawSubs = () => {
     const items = subsOf(id);
     subCount.textContent = items.length ? `${items.filter((sub) => sub.done).length} von ${items.length}` : "";
     if (subs.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
-    subs.replaceChildren(...items.map((sub) => h("li", { class: sub.done ? "done" : "" },
+    const grip = document.activeElement?.closest(".grip");
+    const held = subs.contains(grip) && grip.parentNode.dataset.id;
+    subs.replaceChildren(...items.map((sub) => h("li", { class: sub.done ? "done" : "", "data-id": sub.id },
+      items.length > 1 && h("button", {
+        class: "mini grip", type: "button", title: "Ziehen oder mit den Pfeiltasten verschieben",
+        "aria-label": `${sub.title} verschieben`, onkeydown: moveSub(sub),
+      }, icon("grip")),
       subCheck(sub),
       h("input", {
         value: sub.title, maxlength: "300", "aria-label": "Unteraufgabe",
@@ -870,6 +894,7 @@ function storyDetail(id, close) {
         },
       }),
       h("button", { class: "mini", type: "button", "aria-label": `${sub.title} löschen`, onclick: () => send("DELETE", `subtasks/${sub.id}`) }, icon("trash")))));
+    if (held) subs.querySelector(`[data-id="${held}"] .grip`)?.focus();
   };
   const newSub = h("input", { placeholder: "Neue Unteraufgabe", "aria-label": "Neue Unteraufgabe", maxlength: "300", autocomplete: "off" });
   const refresh = () => {

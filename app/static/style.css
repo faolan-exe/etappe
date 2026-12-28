@@ -148,6 +148,9 @@ form.quick-add{display:grid;gap:6px;margin-top:6px;padding:8px;border-radius:4px
 .subs span{flex:1;min-width:0;font-size:15px;overflow-wrap:anywhere}
 .subs li.done span,.subs li.done input{color:var(--muted);text-decoration:line-through}
 .subs input{flex:1;border-color:transparent;background:none;padding:4px 6px}
+.subs .grip{width:28px;cursor:grab;touch-action:none}
+.subs .grip svg{stroke-width:3.4}
+.subs .sortable-fallback{border-radius:4px;background:var(--raised)}
 .check{display:grid;place-items:center;width:40px;height:40px;flex:none}
 .check i{display:grid;place-items:center;width:18px;height:18px;border-radius:3px;border:2px solid var(--field)}
 .check.done i{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
