@@ -63,6 +63,8 @@ a.btn.primary{color:var(--on-accent)}
 select.lozenge{width:auto;max-width:170px;min-height:36px;padding:2px 8px;border:0;border-radius:4px;background-color:var(--todo-bg);font-size:14px;font-weight:600;text-overflow:ellipsis;field-sizing:content}
 select.lozenge.doing{background-color:var(--doing-bg)}
 select.lozenge.done{background-color:var(--done-bg)}
+.epic-state{display:flex;align-items:center;gap:10px}
+.epic-state select{flex:none}
 .facts{display:flex;align-items:center;gap:8px;min-width:0}
 kbd{display:inline-block;min-width:22px;padding:1px 6px;border:1px solid var(--line);border-radius:4px;background:var(--sunken);font:500 13px/1.4 Barlow,system-ui,sans-serif;text-align:center;color:var(--muted)}
 
