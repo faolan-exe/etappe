@@ -9,7 +9,7 @@ function insights(route) {
   if (route === "settings") return [];
   if (epic) {
     const stories = storiesOf(Number(epic[1]));
-    return [progressBox("Fortschritt", stories), dueBox(stories), recentBox(stories)];
+    return [progressBox("Fortschritt", stories), dueBox(stories), recentBox(stories)].filter(Boolean);
   }
   if (route === "sprint") {
     return [sprint && progressBox("Fortschritt", planned), sprint && burndownBox(sprint, planned),
