@@ -157,6 +157,10 @@ form.quick-add{display:grid;gap:6px;margin-top:6px;padding:8px;border-radius:4px
 .check svg{width:12px;height:12px;stroke-width:3.4}
 .empty{display:grid;gap:12px;justify-items:start;padding:28px 20px;border-radius:6px;background:var(--sunken)}
 .note{margin-bottom:12px;padding:10px 14px;border-radius:4px;background:var(--selected);font-size:15px}
+.unsaved{display:grid;gap:8px;background:color-mix(in srgb,var(--danger) 12%,var(--surface))}
+.unsaved .text{max-height:180px;overflow:auto;padding:8px 10px;border-radius:4px;background:var(--surface)}
+.unsaved .btn{background:var(--surface)}
+.detail .note{margin:0}
 .history li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
 
 /* Fortschritt */
