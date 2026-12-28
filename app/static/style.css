@@ -257,8 +257,13 @@ fieldset.plain{border:0;margin:0;padding:0;min-width:0}
 .error{color:var(--danger);font-weight:500;font-size:15px}
 .login{min-height:100dvh;display:grid;align-content:center;width:min(100% - 40px,360px);margin:0 auto;gap:26px}
 .login h1{font-size:34px}
-#toast{position:fixed;inset:auto auto calc(var(--nav) + var(--safe) + 14px) 50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);margin:0;padding:12px 16px;border:0;border-radius:6px;background:var(--ink);color:var(--bg);font-weight:500}
-#toast button{margin-left:14px;text-decoration:underline;font-weight:600}
+form[inert] .btn{opacity:.55}
+dialog:has(form[inert]){user-select:none;-webkit-user-select:none}
+#said{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#toast{position:fixed;inset:auto 0 calc(var(--nav) + var(--safe) + 8px);width:max-content;max-width:calc(100% - 24px);margin:0 auto;padding:4px 4px 4px 16px;border:0;border-radius:6px;background:var(--ink);color:var(--bg);font-size:16px;font-weight:500}
+#toast:popover-open{display:flex;align-items:center;justify-content:space-between;gap:4px}
+#toast span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin:8px 12px 8px 0;overflow-wrap:anywhere}
+#toast button{flex:none;min-height:40px;padding:0 12px;text-decoration:underline;font-weight:600}
 
 @media (min-width:620px){
 dialog{width:540px;margin:auto;border-radius:8px;max-height:86dvh}
@@ -318,7 +323,6 @@ textarea.big{font-size:19px}
 .shares{font-size:14px}
 .seg button{min-height:32px;font-size:14px}
 .narrow{max-width:760px}
-#toast{bottom:28px}
 }
 @media (min-width:1200px){
 .topbar .wide{display:grid}
@@ -328,5 +332,25 @@ textarea.big{font-size:19px}
 aside{position:sticky;top:var(--bar);display:block;height:calc(100dvh - var(--bar));padding:16px;overflow:auto;border-left:1px solid var(--line)}
 }
 @media (min-width:1700px){.shell:not(.no-panel){grid-template-columns:240px minmax(0,1fr) 420px}}
+/* Die Meldung liegt über einem Dialog in dem Streifen, der oben frei bleibt */
+@media (max-width:619.98px){dialog{max-height:calc(100dvh - 84px - env(safe-area-inset-top,0px))}}
+@media (min-width:620px) and (max-width:999.98px){dialog{max-height:min(86dvh,calc(100dvh - 132px))}}
+@media (max-width:999.98px){
+dialog #toast{inset:calc(8px + env(safe-area-inset-top,0px)) 0 auto}
+}
+/* Sonst in breiten Fenstern unten links: Die Navigation wird solange kürzer, vom Inhalt ist nichts verdeckt */
+@media (min-width:900px){
+body>#notice #toast{inset:auto auto 12px 12px;width:200px;margin:0;font-size:15px}
+body>#notice #toast:popover-open{flex-wrap:wrap}
+body>#notice #toast span{-webkit-line-clamp:4}
+body>#notice #toast button{margin-left:-12px}
+:root:has(#toast:popover-open) .nav{border-bottom:170px solid var(--bg)}
+}
+@media (min-width:1000px){
+dialog #toast{inset:auto auto 12px 12px;width:200px;margin:0;font-size:15px}
+dialog #toast:popover-open{flex-wrap:wrap}
+dialog #toast span{-webkit-line-clamp:4}
+dialog #toast button{margin-left:-12px}
+}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 [hidden]{display:none!important}

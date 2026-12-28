@@ -79,3 +79,26 @@ def test_story_mit_altem_kaputtem_datum_bleibt_bearbeitbar(api, corrected):
     assert (api.story(story)["title"], api.story(story)["due_date"]) == ("Neu", "0027-01-05")
     api.call("PATCH", f"stories/{story}", {"due_date": corrected})
     assert api.story(story)["due_date"] == corrected
+
+
+def test_unteraufgabe_mit_haken_und_platz_anlegen(api, other):
+    """So nimmt die Oberfläche ein Löschen zurück."""
+    story, neighbour = api.new_story(), api.new_story()
+    first, second = (api.call("POST", "subtasks", {"story_id": story, "title": title})["id"] for title in "ab")
+    beside = api.call("POST", "subtasks", {"story_id": neighbour, "title": "c"})["id"]
+    foreign = other.call("POST", "subtasks", {"story_id": other.new_story(), "title": "d"})["id"]
+
+    def add(expect=200, **fields):
+        return api.call("POST", "subtasks", {"story_id": story, "title": "neu", **fields}, expect=expect).get("id")
+
+    middle = add(after=first, done=True)
+    front = add(after=None)
+    end = add(after=second)
+    last = add()
+    assert subtask_ids(api, story) == [front, first, middle, second, end, last]
+    assert [sub["id"] for sub in api.state()["subtasks"] if sub["done"]] == [middle]
+    for after, expect in ((beside, 400), (foreign, 404), (999999, 404), ("x", 400), (True, 400)):
+        add(expect, after=after)
+    add(400, done=1)
+    assert subtask_ids(api, story) == [front, first, middle, second, end, last]
+    assert subtask_ids(api, neighbour) == [beside]
