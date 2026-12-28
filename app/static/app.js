@@ -1782,8 +1782,8 @@ function render() {
   window.scrollTo(0, top);
   if (held && (same || held !== main)) recoverFocus(held);
   // In einer neuen Ansicht geht es bei der Überschrift weiter
-  if (!same && byKeyboard && document.activeElement === document.body) {
-    const title = main.querySelector("h1");
+  const title = main.querySelector("h1");
+  if (!same && title && byKeyboard && document.activeElement === document.body) {
     title.tabIndex = -1;
     title.focus({ preventScroll: true });
   }

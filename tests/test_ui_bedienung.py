@@ -716,3 +716,13 @@ def test_lange_woerter_in_hinweisen_und_meldung(crowded, open_page):
     page.evaluate("showLogin()")
     page.wait_for_selector("input[autocomplete=username]")
     assert page.evaluate(TOO_WIDE) == FITS
+
+
+def test_unbekanntes_epic_fuehrt_zur_uebersicht(api, open_page):
+    page = open_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.keyboard.press("3")
+    page.evaluate("location.hash = '#/epic/999999'")
+    expect(page.locator("#main h1")).to_have_text("Übersicht")
+    assert errors == []
