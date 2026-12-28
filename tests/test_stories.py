@@ -13,3 +13,21 @@ def test_details_at_their_limits(api):
         api.call("PATCH", f"stories/{story}", {key: value}, expect=expect)
         if expect == 200:
             assert api.story(story)[key] == value
+
+
+def subtask_ids(api, story):
+    return [sub["id"] for sub in api.state()["subtasks"] if sub["story_id"] == story]
+
+
+def test_order_subtasks(api, other):
+    story, neighbour = api.new_story(), api.new_story()
+    first, second, third = (api.call("POST", "subtasks", {"story_id": story, "title": title})["id"] for title in "abc")
+    beside = [api.call("POST", "subtasks", {"story_id": neighbour, "title": title})["id"] for title in "de"]
+    api.call("POST", "order", {"kind": "subtasks", "ids": [third, first, second], "moved": third})
+    assert subtask_ids(api, story) == [third, first, second]
+    assert subtask_ids(api, neighbour) == beside
+    added = api.call("POST", "subtasks", {"story_id": story, "title": "neu"})["id"]
+    assert subtask_ids(api, story) == [third, first, second, added]
+    other.call("POST", "order", {"kind": "subtasks", "ids": [first, third], "moved": first}, expect=404)
+    other.call("POST", "order", {"kind": "subtasks", "ids": [first, third]})
+    assert subtask_ids(api, story) == [third, first, second, added]
