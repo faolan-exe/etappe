@@ -413,6 +413,21 @@ function homeView() {
   ];
 }
 
+async function moveEpic(epic, status) {
+  const before = epic.status;
+  if (!await send("PATCH", `epics/${epic.id}`, { status })) return;
+  toast(`Epic liegt in der Übersicht jetzt unter „${Object.fromEntries(EPIC_STATUS)[status]}“.`,
+    () => send("PATCH", `epics/${epic.id}`, { status: before }));
+}
+
+function epicStatusSelect(epic) {
+  const category = { focus: "doing", done: "done" }[epic.status] || "todo";
+  return selectBox(EPIC_STATUS, epic.status, {
+    class: `lozenge ${category}`, id: "epic-status", "aria-label": "Status des Epics", title: "Status des Epics: Spalte in der Übersicht",
+    onchange: (event) => moveEpic(epic, event.target.value),
+  });
+}
+
 function epicView(id) {
   const epic = epicOf(id);
   if (!epic) {
@@ -429,11 +444,10 @@ function epicView(id) {
       h("div", null, h("h1", null, epic.title)),
       h("button", { class: "icon", type: "button", "aria-label": "Epic bearbeiten", onclick: () => epicSheet(epic) }, icon("edit"))),
     h("section", { class: "form" },
-      segment(EPIC_STATUS, epic.status, (status) => send("PATCH", `epics/${id}`, { status })),
       track(stories, epic.color),
-      h("p", { class: "muted num" }, stories.length
+      h("div", { class: "epic-state" }, epicStatusSelect(epic), h("p", { class: stories.length ? "muted num" : "muted" }, stories.length
         ? `${doneCount(stories)} von ${stories.length} fertig, ${stories.length - doneCount(stories)} offen`
-        : "Noch keine Stories. Für Projekte im Backlog reichen drei bis sieben grobe Schritte."),
+        : "Noch keine Stories. Für Projekte im Backlog reichen drei bis sieben grobe Schritte.")),
       epic.description && h("p", { class: "text" }, epic.description)),
     list,
     h("form", {
