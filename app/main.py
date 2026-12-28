@@ -1,4 +1,5 @@
 import os
+import sqlite3
 from datetime import date
 from urllib.parse import urlsplit
 
@@ -15,6 +16,7 @@ PROXY_HOPS = int(os.environ.get("PROXY_HOPS", "0"))
 EPIC_STATUS = ("focus", "backlog", "paused", "done")
 CATEGORIES = ("todo", "doing", "done")
 PRIORITIES = range(1, 5)
+YEARS = range(2000, 2101)
 MAX_COLUMNS = 12
 PUBLIC = {"index", "static", "health", "login", "manifest"}
 
@@ -130,18 +132,22 @@ def optional_number(value, low, high):
     return value
 
 
-def optional_date(value):
-    if value is None:
-        return None
+def day(value, message="Ungültiges Datum."):
     try:
-        return date.fromisoformat(value).isoformat()
+        found = date.fromisoformat(value)
     except (TypeError, ValueError):
-        raise ValueError("Ungültiges Datum.") from None
+        raise ValueError(message) from None
+    if found.year not in YEARS:
+        raise ValueError(f"Das Jahr muss zwischen {YEARS[0]} und {YEARS[-1]} liegen.")
+    return found.isoformat()
 
 
 def owned(table, item_id):
-    row = g.db.execute(f"SELECT * FROM {table} WHERE id = ? AND user_id = ?",
-                       (number(item_id), g.user["id"])).fetchone()
+    try:
+        row = g.db.execute(f"SELECT * FROM {table} WHERE id = ? AND user_id = ?",
+                           (number(item_id), g.user["id"])).fetchone()
+    except OverflowError:  # passt nicht in die 64 Bit von SQLite, kann es also nicht geben
+        raise NotFound from None
     if row is None:
         raise NotFound
     return row
@@ -313,7 +319,7 @@ def detail_fields(data):
     if "priority" in data:
         fields["priority"] = choice(number(data["priority"]), PRIORITIES)
     if "due_date" in data:
-        fields["due_date"] = optional_date(data["due_date"])
+        fields["due_date"] = None if data["due_date"] is None else day(data["due_date"])
     if "points" in data:
         fields["points"] = optional_number(data["points"], 0, 100)
     return fields
@@ -513,15 +519,11 @@ def delete_column(item_id):
 
 
 def sprint_fields(data):
-    try:
-        start = date.fromisoformat(data.get("start_date"))
-        end = date.fromisoformat(data.get("end_date"))
-    except (TypeError, ValueError):
-        raise ValueError("Bitte gib Start und Ende an.") from None
+    start, end = (day(data.get(key), "Bitte gib Start und Ende an.") for key in ("start_date", "end_date"))
     if end < start:
         raise ValueError("Das Ende liegt vor dem Start.")
     return {"name": text(data, "name", 100, True), "goal": text(data, "goal", 1000),
-            "start_date": start.isoformat(), "end_date": end.isoformat()}
+            "start_date": start, "end_date": end}
 
 
 @app.post("/api/sprints")
@@ -530,7 +532,12 @@ def create_sprint():
     if active_sprint():
         raise ValueError("Es läuft schon ein Sprint.")
     with g.db:
-        insert("sprints", fields)
+        try:
+            insert("sprints", fields)
+        except sqlite3.IntegrityError as error:
+            if str(error) != "UNIQUE constraint failed: sprints.user_id":  # Index one_active_sprint
+                raise
+            raise ValueError("Es läuft schon ein Sprint.") from None
     return result()
 
 
@@ -546,14 +553,14 @@ def update_sprint(item_id):
 @app.post("/api/sprints/<int:item_id>/close")
 def close_sprint(item_id):
     data = body()
-    sprint = owned("sprints", item_id)
-    if sprint["state"] != "active":
-        raise ValueError("Der Sprint ist schon abgeschlossen.")
     following = sprint_fields(data["next"]) if isinstance(data.get("next"), dict) else None
     carry = boolean(data.get("carry", False))
     if carry and following is None:
         raise ValueError("Für die Übernahme fehlt der nächste Sprint.")
+    g.db.execute("BEGIN IMMEDIATE")
     with g.db:
+        if owned("sprints", item_id)["state"] != "active":
+            raise ValueError("Der Sprint ist schon abgeschlossen.")
         counts = g.db.execute(
             "SELECT count(*) AS total, coalesce(sum(status = 'done'), 0) AS done FROM stories WHERE sprint_id = ?",
             (item_id,)).fetchone()
