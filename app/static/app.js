@@ -48,6 +48,7 @@ let detail = null;
 let addingTo = null;
 let lastEpic = null;
 const openGroups = new Map();
+const openWhileFiltering = new Map();
 const NO_FILTER = { text: "", epic: "", priority: "", overdue: false };
 const filters = { ...NO_FILTER };
 const prefs = { panel: true, lanes: false, ...readPrefs() };
@@ -135,10 +136,10 @@ function icon(name) {
   return svg;
 }
 
-function toast(message, undo) {
+function toast(message, action, label = "Rückgängig") {
   toastBox.replaceChildren(h("span", null, message));
-  if (undo) {
-    toastBox.append(h("button", { type: "button", onclick: () => { hideToast(); undo(); } }, "Rückgängig"));
+  if (action) {
+    toastBox.append(h("button", { type: "button", onclick: () => { hideToast(); action(); } }, label));
   }
   hostToast();
   // Als Popover liegt die Meldung auch über offenen Dialogen
@@ -146,11 +147,11 @@ function toast(message, undo) {
   toastBox.showPopover();
   dodge();
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(hideToast, undo ? 7000 : 3200);
+  toastTimer = setTimeout(hideToast, action ? 7000 : 3200);
   // Erst leeren und später füllen, sonst sagen Screenreader eine gleiche oder gerade umgezogene Meldung nicht an
   said.textContent = "";
   clearTimeout(sayTimer);
-  sayTimer = setTimeout(() => { said.textContent = undo ? `${message}. Rückgängig möglich.` : message; }, 100);
+  sayTimer = setTimeout(() => { said.textContent = action ? `${message}. ${label} möglich.` : message; }, 100);
 }
 
 function hideToast() {
@@ -362,14 +363,16 @@ function quickInput(key, place, props) {
 }
 
 // Nach einem Fehler steht der Text wieder im Feld. Ist dort schon der nächste, bleibt er als eigener Hinweis stehen.
-function create(key, place, path, data) {
+async function create(key, place, path, data) {
   const own = drafts;
   own.delete(key);
-  return send("POST", path, data, (error) => {
+  const result = await send("POST", path, data, (error) => {
     if (!error) return;
     const spot = own.has(key) ? Symbol(key) : key;
     own.set(spot, { key: spot, ...place, value: data.title, path, data, problem: error.message });
   });
+  if (result && path === "stories") tellIfFiltered(result.id);
+  return result;
 }
 
 function draftNote(draft, gone) {
@@ -426,7 +429,14 @@ function isoDate(offset = 0, from = new Date()) {
 }
 
 const parseDate = (value) => new Date(`${value}T00:00:00`);
-const shortDate = (value) => parseDate(value).toLocaleDateString("de-DE", { day: "numeric", month: "short" });
+const yearOf = (value) => value.slice(0, 4);
+const dateText = (value, year) => parseDate(value).toLocaleDateString("de-DE", { day: "numeric", month: "short", ...(year && { year: "numeric" }) });
+const shortDate = (value) => dateText(value, yearOf(value) !== yearOf(isoDate()));
+// Beide Enden eines Zeitraums: das Jahr zweimal, wenn es dazwischen wechselt, sonst höchstens am Ende
+const spanDates = ({ start_date: start, end_date: end }) => [dateText(start, yearOf(start) !== yearOf(end)),
+  yearOf(start) === yearOf(end) ? shortDate(end) : dateText(end, true)];
+// Zeitstempel des Servers sind UTC
+const localDay = (stamp) => isoDate(0, new Date(`${stamp.replace(" ", "T")}Z`));
 const daysUntil = (value) => Math.round((parseDate(value) - parseDate(isoDate())) / 86400000);
 
 function timing(sprint) {
@@ -472,6 +482,20 @@ function matches(story) {
 }
 
 const filtering = () => Boolean(filters.text.trim() || filters.epic || filters.priority || filters.overdue);
+
+function filterNote() {
+  return h("div", { class: "note row" }, "Keine Story passt zum Filter.",
+    h("button", { class: "btn", type: "button", onclick: resetFilters }, "Filter zurücksetzen"));
+}
+
+// Meldet eine neue Story, die in dieser Ansicht stünde, wenn der Filter sie nicht ausblenden würde
+function tellIfFiltered(id) {
+  const story = state && storyOf(id);
+  if (!story || matches(story)) return false;
+  const listed = { "#/sprint": inActiveSprint(story), "#/backlog": inActiveSprint(story) || story.status !== "done" }[location.hash];
+  if (listed) toast(`${storyKey(story)} angelegt, aber vom Filter ausgeblendet`, resetFilters, "Filter zurücksetzen");
+  return Boolean(listed);
+}
 
 // Wo eine Story gerade liegt, mit den Nachbarn in Sprint, Spalte und Epic
 function placeOf(story) {
@@ -531,6 +555,32 @@ function selectBox(options, selected, props) {
   const select = h("select", props, options.map(([value, label]) => h("option", { value }, label)));
   select.value = String(selected);
   return select;
+}
+
+// Beim Tippen meldet das Feld lauter Zwischenstände, etwa das Jahr 0002. Getipptes gilt deshalb erst mit Enter oder
+// beim Verlassen. Eine Auswahl im Kalender und das Leeren gelten sofort.
+function dateInput(value, take, props) {
+  let typing = false;
+  const input = h("input", { ...props, type: "date", min: "2000-01-01", max: "2100-12-31", value });
+  const settle = () => {
+    typing = input.unsettled = false;
+    // Zweistellig getippt heißt 20xx
+    if (/^00\d\d-/.test(input.value)) input.value = `20${input.value.slice(2)}`;
+    take?.();
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && input.unsettled) settle();
+    typing = !(event.altKey || ["Enter", " ", "F4"].includes(event.key)); // die übrigen öffnen den Kalender
+  });
+  input.addEventListener("pointerdown", () => { typing = false; });
+  input.addEventListener("change", () => {
+    if (typing) input.unsettled = true;
+    else settle();
+  });
+  // Das letzte geleerte Teilfeld löst kein change mehr aus
+  input.addEventListener("keyup", () => { if (input.unsettled && !input.value && !input.validity.badInput) settle(); });
+  input.addEventListener("blur", () => { if (input.unsettled || input.validity.badInput) settle(); });
+  return input;
 }
 
 function statusSelect(story, place) {
@@ -893,16 +943,16 @@ function sprintView() {
   const stories = sprintStories(sprint);
   return [
     h("div", { class: "head" }, h("div", null, h("h1", null, sprint.name),
-      h("p", { class: "muted" }, `${shortDate(sprint.start_date)} bis ${shortDate(sprint.end_date)}, ${timing(sprint)}`),
+      h("p", { class: "muted" }, `${spanDates(sprint).join(" bis ")}, ${timing(sprint)}`),
       sprint.goal && h("p", { class: "goal" }, sprint.goal)),
     h("button", { class: "icon", type: "button", title: "Sprint bearbeiten", "aria-label": "Sprint bearbeiten", onclick: () => sprintSheet(sprint) }, icon("edit")),
-    stories.length
-      ? h("button", { class: "btn", type: "button", onclick: () => closeSheet(sprint) }, "Sprint abschließen")
-      : h("a", { class: "btn primary", href: "#/backlog" }, "Stories aussuchen")),
+    !stories.length && h("a", { class: "btn primary", href: "#/backlog" }, "Stories aussuchen"),
+    h("button", { class: "btn", type: "button", onclick: () => closeSheet(sprint) }, "Sprint abschließen")),
     h("div", { class: "toolbar" }, filterBar(stories.filter(matches).length, stories.length),
       h("div", { class: "row" },
         h("button", { class: "chip", type: "button", id: "lanes", "aria-pressed": String(prefs.lanes), onclick: () => setPref("lanes", !prefs.lanes) }, "Nach Epic gruppieren"),
         h("button", { class: "chip", type: "button", onclick: () => columnSheet() }, icon("plus"), "Spalte"))),
+    stories.length > 0 && !stories.some(matches) && filterNote(),
     boardView(stories),
   ];
 }
@@ -911,28 +961,38 @@ function backlogView() {
   const open = state.stories.filter((story) => !inActiveSprint(story) && story.status !== "done");
   const sprint = activeSprint();
   const planned = sprint ? sprintStories(sprint) : [];
-  const groups = ["focus", "backlog", "paused"].flatMap((status) => state.epics.filter((epic) => epic.status === status));
-  const group = (key, props, isOpen, head, list) => h("details", {
-    class: "group", ...props, open: openGroups.has(key) ? openGroups.get(key) : isOpen,
-    ontoggle: (event) => openGroups.set(key, event.currentTarget.open),
-  }, h("summary", null, head), list);
+  const shownPlanned = planned.filter(matches);
+  const groups = ["focus", "backlog", "paused", "done"].flatMap((status) => state.epics.filter((epic) => epic.status === status));
+  // Ein Filter klappt alles auf, sonst blieben Treffer verborgen. Danach gilt wieder, was vorher auf und zu war.
+  if (!filtering()) openWhileFiltering.clear();
+  const memory = filtering() ? openWhileFiltering : openGroups;
+  const group = (key, props, isOpen, head, list) => {
+    const start = memory.get(key) ?? (isOpen || filtering());
+    return h("details", {
+      class: "group", ...props, open: start,
+      ontoggle: (event) => { if (event.currentTarget.open !== start || memory.has(key)) memory.set(key, event.currentTarget.open); },
+    }, h("summary", null, head), list);
+  };
   return h("div", null,
     h("div", { class: "head" }, h("div", null, h("h1", null, "Backlog"),
       h("p", { class: "muted" }, `${plural(open.length, "offene Story", "offene Stories")} außerhalb des Sprints`))),
     h("div", { class: "toolbar" }, filterBar([...planned, ...open].filter(matches).length, planned.length + open.length)),
+    planned.length + open.length > 0 && ![...planned, ...open].some(matches) && filterNote(),
     sprint ? group("sprint", {}, true,
-      [h("b", null, sprint.name), h("span", { class: "muted small" }, timing(sprint)), categoryCounts(planned)],
-      sortable(h("ul", { class: "list drop", "data-empty": "Stories hierher ziehen" }, planned.filter(matches).map((story) => storyRow(story, { epic: true }))),
+      [h("b", null, sprint.name), h("span", { class: "muted small" }, timing(sprint)), categoryCounts(shownPlanned)],
+      sortable(h("ul", { class: "list drop", "data-empty": planned.length ? "Hier passt nichts zum Filter" : "Stories hierher ziehen" }, shownPlanned.map((story) => storyRow(story, { epic: true }))),
         { kind: "board", ids: idsOf(planned), set: { in_sprint: true } }, { group: storyGroup }))
       : h("p", { class: "note" }, "Es läuft kein Sprint. ", h("a", { href: "#/sprint" }, "Sprint planen")),
     groups.map((epic) => {
       const items = open.filter((story) => story.epic_id === epic.id);
       const shown = items.filter(matches);
-      if (!shown.length && (filtering() || !planned.some((story) => story.epic_id === epic.id))) return null;
+      // Ein fertiges Epic steht hier nur, solange es noch offene Arbeit hat
+      const inSprint = planned.some((story) => story.epic_id === epic.id && (epic.status !== "done" || story.status !== "done"));
+      if (!shown.length && (filtering() || !inSprint)) return null;
       return group(epic.id, { "data-color": epic.color }, epic.status !== "paused",
         [h("b", { class: "dot" }, epic.title),
           epic.status !== "backlog" && h("span", { class: "muted small" }, Object.fromEntries(EPIC_STATUS)[epic.status]),
-          h("span", { class: "count num" }, String(items.length))],
+          h("span", { class: "count num" }, filtering() ? `${shown.length} von ${items.length}` : String(items.length))],
         sortable(h("ul", { class: "list drop", "data-epic": epic.id, "data-empty": "Alles im Sprint" }, shown.map((story) => storyRow(story))),
           { kind: "stories", ids: idsOf(storiesOf(epic.id)), set: { in_sprint: false } }, { group: storyGroup }));
     }),
@@ -1121,7 +1181,7 @@ function captureSheet() {
   const epic = epicSelect(route ? Number(route[1]) : Number(filters.epic) || lastEpic);
   const priority = selectBox(PRIORITIES, 3);
   const points = h("input", { type: "number", min: "0", max: "100", inputmode: "numeric" });
-  const due = h("input", { type: "date" });
+  const due = dateInput();
   const notes = h("textarea", { maxlength: "10000" });
   const inSprint = h("input", { type: "checkbox" });
   inSprint.checked = location.hash === "#/sprint";
@@ -1134,7 +1194,7 @@ function captureSheet() {
     };
     const result = await send("POST", "stories", data);
     if (!result) return null;
-    toast(`ET-${result.id} angelegt`);
+    if (!tellIfFiltered(result.id)) toast(`ET-${result.id} angelegt`);
     if (!more.checked) {
       dialog.close();
       return null;
@@ -1227,7 +1287,10 @@ function storyDetail(id, close) {
     if (points.checkValidity()) save({ points: points.value === "" ? null : Number(points.value) });
     else points.reportValidity();
   });
-  const due = h("input", { type: "date", onchange: () => save({ due_date: due.value || null }) });
+  const due = dateInput(story.due_date, () => {
+    const now = state && storyOf(id);
+    if (now && due.validity.valid && (due.value || null) !== now.due_date) save({ due_date: due.value || null });
+  });
   const inSprint = h("input", { type: "checkbox", onchange: () => moveStory(storyOf(id), { in_sprint: inSprint.checked }) });
   const sprintRow = h("label", { class: "field" }, h("span", null, "Im Sprint"), inSprint);
   const dates = h("p", { class: "muted small" });
@@ -1286,7 +1349,7 @@ function storyDetail(id, close) {
     if (focused) status.firstChild.focus();
     inSprint.checked = inActiveSprint(now);
     sprintRow.hidden = !activeSprint();
-    dates.textContent = `Angelegt am ${shortDate(now.created_at.slice(0, 10))}${now.done_at ? `, fertig seit ${shortDate(now.done_at)}` : ""}`;
+    dates.textContent = `Angelegt am ${shortDate(localDay(now.created_at))}${now.done_at ? `, fertig seit ${shortDate(now.done_at)}` : ""}`;
     drawSubs();
   };
   const field = (label, input) => h("label", { class: "field" }, h("span", null, label), input);
@@ -1408,11 +1471,10 @@ function helpSheet() {
 function sprintInputs(values) {
   const name = h("input", { value: values.name, maxlength: "100", required: true, autocomplete: "off" });
   const goal = h("textarea", { value: values.goal, maxlength: "1000", placeholder: "Was soll am Ende fertig sein?" });
-  const start = h("input", { type: "date", value: values.start_date, required: true });
-  const end = h("input", { type: "date", value: values.end_date, required: true });
-  if (!values.id) {
-    start.addEventListener("change", () => { if (start.value) end.value = isoDate(13, parseDate(start.value)); });
-  }
+  const end = dateInput(values.end_date, null, { required: true });
+  const start = dateInput(values.start_date, () => {
+    if (!values.id && start.validity.valid) end.value = isoDate(13, parseDate(start.value));
+  }, { required: true });
   return {
     nodes: [h("label", null, "Name", name), h("label", null, "Ziel", goal),
       h("div", { class: "two" }, h("label", null, "Start", start), h("label", null, "Ende", end))],
@@ -1445,7 +1507,8 @@ function closeSheet(sprint) {
       toast("Sprint abgeschlossen");
     }
   },
-  h("p", null, `${doneCount(stories)} von ${stories.length} Stories sind fertig.`),
+  h("p", null, stories.length ? `${doneCount(stories)} von ${stories.length} Stories sind fertig.`
+    : "In diesem Sprint liegen keine Stories. Danach kannst du einen neuen planen."),
   open > 0 && h("p", { class: "muted" }, `Wohin mit ${open === 1 ? "der offenen Story" : `den ${open} offenen Stories`}?`),
   open > 0 && segment([["backlog", "Ins Backlog"], ["next", "Nächster Sprint"]], mode, (value) => {
     mode = value;
@@ -1663,7 +1726,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && state && !editing && !dragging) load().catch(() => {});
 });
 window.addEventListener("beforeunload", (event) => {
-  if (drafts.size || parked.length || [...document.querySelectorAll("dialog")].some((dialog) => dialog.touched())) event.preventDefault();
+  if (drafts.size || parked.length || document.activeElement.unsettled || [...document.querySelectorAll("dialog")].some((dialog) => dialog.touched())) event.preventDefault();
 });
 load().catch((error) => {
   if (!root.children.length) {
