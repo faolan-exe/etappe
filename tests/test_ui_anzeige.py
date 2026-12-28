@@ -1,5 +1,5 @@
 import pytest
-from conftest import WIDE, iso, sql
+from conftest import WIDE, iso, sql, type_date
 from playwright.sync_api import expect
 
 PHONE = {"width": 390, "height": 844}
@@ -185,7 +185,7 @@ def test_jahr_mit_zwei_ziffern_wird_nicht_als_jahr_27_gespeichert(api, open_page
     page.goto(page.url.split("#")[0] + f"#/epic/{api.state()['epics'][0]['id']}")
     page.locator("#main .issue .title").click()
     page.locator("#aside input[type=date]").focus()
-    page.keyboard.type("050127", delay=60)
+    type_date(page, "050127")
     page.keyboard.press("Tab")
     page.wait_for_timeout(400)
     assert api.story(story)["due_date"] in (None, "2027-01-05")
@@ -200,7 +200,7 @@ def test_getipptes_datum_wird_einmal_gesendet(api, open_page, typed, saved, leav
     sent = writes(page)
     due = page.locator("#aside input[type=date]")
     due.focus()
-    page.keyboard.type(typed, delay=30)
+    type_date(page, typed)
     page.wait_for_timeout(200)
     assert sent == []
     if leave == "Tab":
@@ -249,14 +249,14 @@ def test_jahr_mit_zwei_ziffern_in_den_dialogen(api, open_page):
     page.keyboard.press("c")
     page.locator("dialog input").first.fill("Neu")
     page.get_by_label("Fällig am").focus()
-    page.keyboard.type("050127", delay=30)
+    type_date(page, "050127")
     page.keyboard.press("Enter")
     expect(page.locator("dialog")).to_have_count(0)
     assert by_title(api, "Neu")["due_date"] == "2027-01-05"
     page.get_by_role("button", name="Sprint planen").click()
     start, end = (page.get_by_label(name, exact=True) for name in ("Start", "Ende"))
     start.focus()
-    page.keyboard.type("050127", delay=30)
+    type_date(page, "050127")
     page.get_by_label("Name", exact=True).focus()
     assert (start.input_value(), end.input_value()) == ("2027-01-05", "2027-01-18")
     page.get_by_role("button", name="Sprint anlegen").click()

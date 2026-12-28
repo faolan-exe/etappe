@@ -1,5 +1,5 @@
 import pytest
-from conftest import PASSWORD, WIDE, iso
+from conftest import PASSWORD, WIDE, iso, type_date
 from playwright.sync_api import expect
 
 PHONE = {"width": 390, "height": 844}
@@ -91,7 +91,7 @@ def test_ungueltiges_datum_zeigt_den_fehler_am_feld(api, open_page, typed, messa
     due = area.get_by_label("Fällig am")
     sent = writes(page)
     due.focus()
-    page.keyboard.type(typed, delay=30)
+    type_date(page, typed)
     page.locator("#main .issue .title").focus()
     expect(area.get_by_role("alert").filter(has_text=message)).to_be_visible()
     expect(due).to_have_attribute("aria-invalid", "true")
@@ -488,7 +488,7 @@ def test_zurueck_speichert_die_story_auf_dem_handy(api, open_page):
     dialog = page.locator("dialog")
     dialog.locator("textarea").nth(1).fill("Eine halbe Stunde getippt")
     dialog.get_by_label("Fällig am").focus()
-    page.keyboard.type("050127", delay=30)
+    type_date(page, "050127")
     page.go_back()
     expect(dialog).to_have_count(0)
     page.wait_for_timeout(300)
@@ -705,11 +705,13 @@ def test_lange_woerter_in_den_dialogen(crowded, open_page):
 
 def test_lange_woerter_in_hinweisen_und_meldung(crowded, open_page):
     page = open_page(f"epic/{crowded.state()['epics'][0]['id']}", {"width": 320, "height": 700})
-    page.route("**/api/**", lambda route: route.abort())
+    held = []
+    page.route("**/api/stories", lambda route: held.append(route))
     page.fill("#quick-story", LONG)
     page.keyboard.press("Enter")
     page.fill("#quick-story", LONG)
-    page.keyboard.press("Enter")
+    page.wait_for_timeout(100)
+    held[0].abort()
     expect(page.locator("#main .unsaved")).to_have_count(1)
     page.evaluate("toast('„' + state.epics[0].title + '“ gelöscht', () => {})")
     assert page.evaluate(TOO_WIDE) == FITS
