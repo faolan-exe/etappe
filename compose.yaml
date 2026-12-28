@@ -1,0 +1,28 @@
+name: etappe
+services:
+  app:
+    image: ghcr.io/faolan-exe/etappe:${ETAPPE_VERSION:-latest}
+    restart: always
+    ports:
+      - "${BIND_ADDRESS:-0.0.0.0}:${PORT:-8080}:8000"
+    environment:
+      HTTPS_ONLY: "${HTTPS_ONLY:-false}"
+      PROXY_HOPS: "${PROXY_HOPS:-0}"
+      TZ: Europe/Berlin
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+volumes:
+  data:

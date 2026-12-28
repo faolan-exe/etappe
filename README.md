@@ -1,0 +1,86 @@
+# Etappe
+
+Persönlicher Sprint-Planer zum Selbsthosten, angelehnt an Jira: Epics, Stories, Unteraufgaben und Sprints. Python, SQLite, ein Container.
+
+## Start
+
+    mkdir etappe && cd etappe
+    curl -fsSLO https://raw.githubusercontent.com/faolan-exe/etappe/main/compose.yaml
+    curl -fsSL https://raw.githubusercontent.com/faolan-exe/etappe/main/.env.example -o .env
+    docker compose up -d
+    docker compose exec app python manage.py create-user NAME
+
+Das Image `ghcr.io/faolan-exe/etappe` gibt es für amd64 und arm64.
+
+Danach http://IP-DES-SERVERS:8080 öffnen. Es gibt kein Standardpasswort und keine Registrierung im Browser.
+
+## Bedienung
+
+- Das Sprint-Board hat eigene Spalten. Jede gehört zu einer Kategorie (offen, in Arbeit, fertig) und kann ein Limit haben, das nur warnt. Anlegen über „Spalte“, ändern über die drei Punkte, umsortieren durch Ziehen am Spaltennamen. Alle Spalten stehen auch unter „Mehr“.
+- Stories haben Priorität, Story Points und ein Fälligkeitsdatum. In breiten Fenstern öffnen sie sich rechts neben dem Board, sonst als Dialog.
+- Im Backlog zieht man Stories in den Sprint und zurück.
+- Verschobene Stories lassen sich über die Meldung unten zurückholen.
+- Tastenkürzel zeigt die Taste `?`.
+
+## Einstellungen in .env
+
+| Name | Standard | Bedeutung |
+|---|---|---|
+| BIND_ADDRESS | 0.0.0.0 | Adresse des Servers, auf der der Port lauscht |
+| PORT | 8080 | Port auf dem Server |
+| HTTPS_ONLY | false | true: Cookie nur über HTTPS, HSTS aktiv. Login über http geht dann nicht mehr |
+| PROXY_HOPS | 0 | Anzahl der Reverse Proxys davor, die X-Forwarded-For setzen |
+| ETAPPE_VERSION | latest | Tag des Images, zum Beispiel `sha-1a2b3c4` für einen festen Stand |
+
+Nach Änderungen: `docker compose up -d`
+
+## Hinter einem Reverse Proxy mit HTTPS
+
+1. Im Proxy auf http://IP-DES-SERVERS:8080 weiterleiten und den Host-Header durchreichen (Nginx Proxy Manager macht das von selbst).
+2. In .env `HTTPS_ONLY=true` und `PROXY_HOPS=1` setzen. Bei Traefik vor Nginx Proxy Manager ist es 2.
+3. Port 8080 per Firewall nur für den Proxy freigeben. Sonst lässt sich die Absenderadresse fälschen und die Login-Sperre pro IP umgehen.
+
+Vor einer Freigabe ins Internet zusätzlich einen zweiten Faktor davorschalten, zum Beispiel Authelia. Die App selbst hat keinen.
+
+## Verwaltung
+
+    docker compose exec app python manage.py set-password NAME
+    docker compose exec app python manage.py backup
+    docker compose cp app:/data/backups ./backups
+    docker compose logs -f
+
+`docker compose down -v` löscht das Volume und damit alle Daten. Ohne `-v` bleiben sie erhalten.
+
+## Wiederherstellen
+
+    docker compose stop app
+    docker compose run --rm --no-deps -v ./backups:/restore:ro app sh -c 'rm -f /data/etappe.db-wal /data/etappe.db-shm && cp /restore/DATEI.db /data/etappe.db'
+    docker compose start app
+
+## Aktualisieren
+
+Vorher ein Backup anlegen, siehe Verwaltung. Das Schema wird beim Start angepasst, zurück zur alten Version geht es nur mit dem Backup.
+
+    docker compose exec app python manage.py backup
+    docker compose pull && docker compose up -d
+
+Wer Etappe bisher selbst gebaut hat, ersetzt vorher einmal die compose.yaml durch die aus diesem Repo. Die Daten im Volume bleiben erhalten.
+
+## Entwicklung
+
+Einrichten, Tests, Lint und Regeln stehen in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Aufbau
+
+- app/main.py: Schnittstelle und Regeln
+- app/auth.py: Anmeldung, Sitzungen, Login-Sperre
+- app/db.py: Schema und Migrationen. Neue Migrationen hinten an die Liste anhängen, bestehende nicht ändern
+- app/manage.py: Befehle für Benutzer und Backup
+- app/static: Oberfläche ohne Build-Schritt. app.js enthält Ansichten und Dialoge, insights.js die Infoleiste rechts
+- docs/adr: Entscheidungen mit Begründung
+
+Jede Tabelle mit Inhalten hat eine user_id, und jede Abfrage filtert danach. Weitere Benutzer mit getrennten Daten gehen über create-user. Gemeinsame Projekte bräuchten eine zusätzliche Mitgliedertabelle.
+
+## Fremde Bestandteile
+
+SortableJS (MIT) und die Schrift Barlow (SIL Open Font License 1.1) liegen bei, die Lizenztexte stehen in [licenses](licenses).

@@ -1,0 +1,127 @@
+import os
+import sqlite3
+from pathlib import Path
+
+DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
+DB_PATH = DATA_DIR / "etappe.db"
+
+MIGRATIONS = [
+    """
+    CREATE TABLE users (
+        id INTEGER PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE login_attempts (
+        id INTEGER PRIMARY KEY,
+        ip TEXT NOT NULL,
+        username TEXT NOT NULL COLLATE NOCASE,
+        at INTEGER NOT NULL
+    );
+    CREATE INDEX login_attempts_at ON login_attempts(at);
+    CREATE TABLE epics (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'backlog' CHECK (status IN ('focus','backlog','paused','done')),
+        color INTEGER NOT NULL DEFAULT 0,
+        position INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX epics_user ON epics(user_id);
+    CREATE TABLE sprints (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        goal TEXT NOT NULL DEFAULT '',
+        start_date TEXT NOT NULL,
+        end_date TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','closed')),
+        done_count INTEGER,
+        total_count INTEGER,
+        closed_at TEXT
+    );
+    CREATE UNIQUE INDEX one_active_sprint ON sprints(user_id) WHERE state = 'active';
+    CREATE TABLE stories (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        epic_id INTEGER NOT NULL REFERENCES epics(id) ON DELETE CASCADE,
+        sprint_id INTEGER REFERENCES sprints(id) ON DELETE SET NULL,
+        title TEXT NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo','doing','done')),
+        position INTEGER NOT NULL DEFAULT 0,
+        board_position INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        done_at TEXT
+    );
+    CREATE INDEX stories_user ON stories(user_id);
+    CREATE INDEX stories_epic ON stories(epic_id);
+    CREATE INDEX stories_sprint ON stories(sprint_id);
+    CREATE TABLE subtasks (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        story_id INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0,1)),
+        position INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX subtasks_user ON subtasks(user_id);
+    CREATE INDEX subtasks_story ON subtasks(story_id);
+    """,
+    """
+    CREATE TABLE board_columns (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL CHECK (category IN ('todo','doing','done')),
+        wip_limit INTEGER,
+        position INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX board_columns_user ON board_columns(user_id);
+    INSERT INTO board_columns (user_id, name, category, position) SELECT id, 'To do', 'todo', 1 FROM users;
+    INSERT INTO board_columns (user_id, name, category, position) SELECT id, 'In Arbeit', 'doing', 2 FROM users;
+    INSERT INTO board_columns (user_id, name, category, position) SELECT id, 'Fertig', 'done', 3 FROM users;
+    ALTER TABLE stories ADD COLUMN column_id INTEGER REFERENCES board_columns(id);
+    ALTER TABLE stories ADD COLUMN priority INTEGER NOT NULL DEFAULT 3;
+    ALTER TABLE stories ADD COLUMN due_date TEXT;
+    ALTER TABLE stories ADD COLUMN points INTEGER;
+    UPDATE stories SET column_id = (
+        SELECT c.id FROM board_columns c WHERE c.user_id = stories.user_id AND c.category = stories.status);
+    CREATE INDEX stories_column ON stories(column_id);
+    """,
+]
+
+DEFAULT_COLUMNS = (("To do", "todo"), ("In Arbeit", "doing"), ("Fertig", "done"))
+
+
+def connect():
+    db = sqlite3.connect(DB_PATH, timeout=10)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys = ON")
+    return db
+
+
+def add_default_columns(db, user_id):
+    db.executemany("INSERT INTO board_columns (user_id, name, category, position) VALUES (?, ?, ?, ?)",
+                   [(user_id, name, category, position)
+                    for position, (name, category) in enumerate(DEFAULT_COLUMNS, start=1)])
+
+
+def migrate():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    db = connect()
+    try:
+        db.execute("PRAGMA journal_mode = WAL")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        for number, script in enumerate(MIGRATIONS[version:], start=version + 1):
+            db.executescript(f"BEGIN IMMEDIATE;{script};PRAGMA user_version = {number};COMMIT;")
+    finally:
+        db.close()

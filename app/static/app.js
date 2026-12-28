@@ -1,0 +1,1220 @@
+"use strict";
+
+const EPIC_STATUS = [["focus", "Fokus"], ["backlog", "Backlog"], ["paused", "Pausiert"], ["done", "Fertig"]];
+const CATEGORIES = [["todo", "Offen"], ["doing", "In Arbeit"], ["done", "Fertig"]];
+const PRIORITIES = [[1, "Dringend"], [2, "Hoch"], [3, "Mittel"], [4, "Niedrig"]];
+const COLOR_NAMES = ["Rot", "Orange", "Grün", "Türkis", "Blau", "Violett", "Pink", "Grau"];
+const ICONS = {
+  home: ["M4 6h10", "M4 12h16", "M4 18h7"],
+  sprint: ["M4 4h4v16H4z", "M10 4h4v10h-4z", "M16 4h4v13h-4z"],
+  backlog: ["M4 4h16v5H4z", "M4 13h16v7H4z", "M9 16.5h6"],
+  settings: ["M4 7h9", "M17 7h3", "M4 17h3", "M11 17h9", "M15 5v4", "M9 15v4"],
+  plus: ["M12 5v14", "M5 12h14"],
+  close: ["M6 6l12 12", "M18 6L6 18"],
+  back: ["M15 5l-7 7 7 7"],
+  edit: ["M4 20h4L19 9l-4-4L4 16z"],
+  check: ["M5 12.5l4.5 4.5L19 7.5"],
+  trash: ["M5 7h14", "M9 7V4h6v3", "M7 7l1 13h8l1-13"],
+  search: ["M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 0 0 0-13", "M15.5 15.5L20 20"],
+  dots: ["M6 12h.01", "M12 12h.01", "M18 12h.01"],
+  next: ["M5 12h14", "M13 6l6 6-6 6"],
+  calendar: ["M4 6h16v14H4z", "M4 10h16", "M8 3v4", "M16 3v4"],
+  subs: ["M4 5h6v6H4z", "M7 11v7h6", "M14 15h6v6h-6z"],
+  story: ["M7 4h10v16l-5-4-5 4z"],
+  panel: ["M4 5h16v14H4z", "M15 5v14"],
+  help: ["M9 9a3 3 0 1 1 4 3c-.8.4-1 1-1 2", "M12 17.5h.01"],
+  into: ["M12 4v12", "M7 11l5 5 5-5", "M5 20h14"],
+  out: ["M12 16V4", "M7 9l5-5 5 5", "M5 20h14"],
+  prio1: ["M6 11l6-6 6 6", "M6 18l6-6 6 6"],
+  prio2: ["M6 15l6-6 6 6"],
+  prio3: ["M6 9.5h12", "M6 14.5h12"],
+  prio4: ["M6 9l6 6 6-6"],
+};
+const root = document.getElementById("app");
+const toastBox = document.getElementById("toast");
+let state = null;
+let dragging = false;
+let toastTimer = 0;
+let lastRoute = "";
+let pressed = false;
+let pending = false;
+let queue = Promise.resolve();
+let detail = null;
+let addingTo = null;
+let lastEpic = null;
+const openGroups = new Map();
+const filters = { text: "", epic: "", priority: "", overdue: false };
+const prefs = { panel: true, lanes: false, ...readPrefs() };
+const docked = window.matchMedia("(min-width:1200px)");
+
+function readPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem("etappe.prefs")) || {};
+  } catch {
+    return {};
+  }
+}
+
+function setPref(name, value) {
+  prefs[name] = value;
+  try {
+    localStorage.setItem("etappe.prefs", JSON.stringify(prefs));
+  } catch { /* privater Modus: gilt dann nur bis zum Neuladen */ }
+  render();
+}
+
+function h(tag, props, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key === "class") node.className = value;
+    else if (key === "value") node.value = value;
+    else node.setAttribute(key, value === true ? "" : value);
+  }
+  node.append(...children.flat(3).filter((child) => child !== null && child !== undefined && child !== false));
+  return node;
+}
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of ICONS[name]) {
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+function toast(message, undo) {
+  toastBox.replaceChildren(message);
+  if (undo) {
+    toastBox.append(h("button", { type: "button", onclick: () => { hideToast(); undo(); } }, "Rückgängig"));
+  }
+  // Als Popover liegt die Meldung auch über offenen Dialogen
+  toastBox.hidePopover();
+  toastBox.showPopover();
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, undo ? 7000 : 3200);
+}
+
+function hideToast() {
+  toastBox.hidePopover();
+}
+
+async function api(method, path, data) {
+  let response;
+  try {
+    response = await fetch(`/api/${path}`, {
+      method,
+      headers: method === "GET" ? {} : { "Content-Type": "application/json", "X-Etappe": "1" },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    });
+  } catch {
+    throw new Error("Der Server ist nicht erreichbar.");
+  }
+  const result = await response.json().catch(() => ({}));
+  if (response.status === 401 && path !== "login") {
+    state = null;
+    document.querySelectorAll("dialog").forEach((dialog) => dialog.remove());
+    showLogin();
+  }
+  if (!response.ok) throw new Error(result.error || "Das hat nicht geklappt.");
+  return result;
+}
+
+// Schreibzugriffe laufen nacheinander, damit keine ältere Antwort eine neuere überschreibt
+async function send(method, path, data) {
+  const request = queue.then(() => api(method, path, data));
+  queue = request.catch(() => {});
+  try {
+    const result = await request;
+    state = result;
+    render();
+    return result;
+  } catch (error) {
+    toast(error.message);
+    if (state) render();
+    return null;
+  }
+}
+
+const epicOf = (id) => state.epics.find((epic) => epic.id === id);
+const storiesOf = (id) => state.stories.filter((story) => story.epic_id === id);
+const subsOf = (id) => state.subtasks.filter((sub) => sub.story_id === id);
+const activeSprint = () => state.sprints.find((sprint) => sprint.state === "active");
+const sprintStories = (sprint) => state.stories.filter((story) => story.sprint_id === sprint.id)
+  .sort((a, b) => a.board_position - b.board_position || a.id - b.id);
+const columnOf = (story) => state.columns.find((column) => column.id === story.column_id);
+const storyOf = (id) => state.stories.find((story) => story.id === id);
+const storyKey = (story) => `ET-${story.id}`;
+const inActiveSprint = (story) => Boolean(activeSprint() && story.sprint_id === activeSprint().id);
+const isOverdue = (story) => story.status !== "done" && story.due_date !== null && daysUntil(story.due_date) < 0;
+const pointSum = (stories) => stories.reduce((sum, story) => sum + (story.points || 0), 0);
+const idsOf = (items) => items.map((item) => item.id);
+const doneCount = (items) => items.filter((item) => item.status === "done").length;
+const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+
+function isoDate(offset = 0, from = new Date()) {
+  const day = new Date(from.getFullYear(), from.getMonth(), from.getDate() + offset);
+  return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+}
+
+const parseDate = (value) => new Date(`${value}T00:00:00`);
+const shortDate = (value) => parseDate(value).toLocaleDateString("de-DE", { day: "numeric", month: "short" });
+const daysUntil = (value) => Math.round((parseDate(value) - parseDate(isoDate())) / 86400000);
+
+function timing(sprint) {
+  const start = daysUntil(sprint.start_date);
+  const end = daysUntil(sprint.end_date);
+  if (start > 0) return start === 1 ? "startet morgen" : `startet in ${start} Tagen`;
+  if (end < 0) return `seit ${plural(-end, "Tag", "Tagen")} vorbei`;
+  if (end === 0) return "endet heute";
+  return `noch ${plural(end, "Tag", "Tage")}`;
+}
+
+function track(stories, color) {
+  const rank = { done: 0, doing: 1, todo: 2 };
+  const sorted = stories.map((story) => story.status).sort((a, b) => rank[a] - rank[b]);
+  const label = sorted.length ? `${doneCount(stories)} von ${sorted.length} Stories fertig` : "Noch keine Stories";
+  const node = h("div", { class: "track", role: "img", "aria-label": label, "data-color": color });
+  if (!sorted.length || sorted.length > 14) {
+    const fill = h("i");
+    fill.style.width = `${sorted.length ? (doneCount(stories) / sorted.length) * 100 : 0}%`;
+    node.append(h("div", { class: "bar" }, fill));
+    return node;
+  }
+  sorted.forEach((status, index) => {
+    if (index) node.append(h("span", { class: `leg ${status === "done" ? "done" : ""}` }));
+    node.append(h("span", { class: `stop ${status}` }));
+  });
+  return node;
+}
+
+function dueText(value) {
+  const days = daysUntil(value);
+  if (days === 0) return "heute";
+  if (days === 1) return "morgen";
+  return days < 0 ? `seit ${plural(-days, "Tag", "Tagen")}` : shortDate(value);
+}
+
+function matches(story) {
+  const words = filters.text.trim().toLowerCase();
+  if (words && !`${storyKey(story)} ${story.title} ${story.notes}`.toLowerCase().includes(words)) return false;
+  if (filters.epic && story.epic_id !== Number(filters.epic)) return false;
+  if (filters.priority && story.priority !== Number(filters.priority)) return false;
+  return !filters.overdue || isOverdue(story);
+}
+
+const filtering = () => Boolean(filters.text.trim() || filters.epic || filters.priority || filters.overdue);
+
+// Ändert Spalte oder Sprint und bietet an, genau das wieder zurückzunehmen
+function offerUndo(before, changes) {
+  const undo = {};
+  if ("column_id" in changes && changes.column_id !== before.column_id) undo.column_id = before.column_id;
+  if ("in_sprint" in changes && changes.in_sprint !== before.in_sprint) undo.in_sprint = before.in_sprint;
+  if (!Object.keys(undo).length) return;
+  const story = storyOf(before.id);
+  if (!story) return;
+  const place = "in_sprint" in undo ? (changes.in_sprint ? "im Sprint" : "im Backlog") : `in „${columnOf(story).name}“`;
+  toast(`${storyKey(story)} ist jetzt ${place}`, () => send("PATCH", `stories/${story.id}`, undo));
+}
+
+async function moveStory(story, changes) {
+  const before = { id: story.id, column_id: story.column_id, in_sprint: inActiveSprint(story) };
+  if (await send("PATCH", `stories/${story.id}`, changes)) offerUndo(before, changes);
+}
+
+function selectBox(options, selected, props) {
+  const select = h("select", props, options.map(([value, label]) => h("option", { value }, label)));
+  select.value = String(selected);
+  return select;
+}
+
+function statusSelect(story, place) {
+  return selectBox(state.columns.map((column) => [column.id, column.name]), story.column_id, {
+    class: `lozenge ${story.status}`, id: `${place}-status-${story.id}`, "aria-label": `Status von ${story.title}`,
+    onchange: (event) => moveStory(storyOf(story.id), { column_id: Number(event.target.value) }),
+  });
+}
+
+function priorityIcon(story) {
+  const name = PRIORITIES.find(([value]) => value === story.priority)[1];
+  return h("span", { class: `prio p${story.priority}`, title: `Priorität: ${name}`, role: "img", "aria-label": `Priorität ${name}` },
+    icon(`prio${story.priority}`));
+}
+
+function storyFacts(story) {
+  const subs = subsOf(story.id);
+  return [
+    subs.length > 0 && h("span", { class: "fact num", title: "Unteraufgaben" }, icon("subs"), `${subs.filter((sub) => sub.done).length}/${subs.length}`),
+    story.due_date && h("span", { class: `fact num ${isOverdue(story) ? "late" : ""}`, title: `Fällig am ${shortDate(story.due_date)}` },
+      icon("calendar"), story.status === "done" ? shortDate(story.due_date) : dueText(story.due_date)),
+    story.points !== null && h("span", { class: "points num", title: "Story Points" }, String(story.points)),
+    priorityIcon(story),
+  ];
+}
+
+function subCheck(sub) {
+  return h("button", {
+    class: `check ${sub.done ? "done" : ""}`, type: "button", role: "checkbox",
+    "aria-checked": String(Boolean(sub.done)), "aria-label": sub.title,
+    onclick: () => send("PATCH", `subtasks/${sub.id}`, { done: !sub.done }),
+  }, h("i", null, sub.done ? icon("check") : null));
+}
+
+// Klick auf eine freie Stelle der Karte öffnet die Story, Bedienelemente darin behalten ihre Aufgabe
+const openOnClick = (id) => (event) => {
+  if (!event.target.closest("button, select, a, input")) openStory(id);
+};
+
+function storyCard(story) {
+  const epic = epicOf(story.epic_id);
+  const following = state.columns[state.columns.findIndex((column) => column.id === story.column_id) + 1];
+  return h("li", {
+    class: `card ${story.status}`, "data-id": story.id, "data-epic": epic.id, "data-color": epic.color, onclick: openOnClick(story.id),
+  },
+  h("button", { class: "title", type: "button", onclick: () => openStory(story.id) }, story.title),
+  h("span", { class: "epic-tag" }, epic.title),
+  h("div", { class: "facts" },
+    h("span", { class: "key num" }, icon("story"), storyKey(story)),
+    storyFacts(story),
+    following && h("button", {
+      class: "mini", type: "button", title: `Nach „${following.name}“`, "aria-label": `${story.title} nach ${following.name}`,
+      onclick: () => moveStory(story, { column_id: following.id }),
+    }, icon("next"))));
+}
+
+function storyRow(story, options = {}) {
+  const epic = epicOf(story.epic_id);
+  const inSprint = inActiveSprint(story);
+  const subs = options.subs ? subsOf(story.id) : [];
+  return h("li", {
+    class: `issue ${story.status}`, "data-id": story.id, "data-epic": epic.id, "data-color": epic.color, onclick: openOnClick(story.id),
+  },
+  h("div", { class: "line" },
+    h("span", { class: "key num" }, icon("story"), storyKey(story)),
+    h("button", { class: "title", type: "button", onclick: () => openStory(story.id) }, story.title),
+    h("div", { class: "facts" },
+      options.epic && h("span", { class: "epic-tag" }, epic.title),
+      options.showSprint && inSprint && h("span", { class: "badge" }, "Im Sprint"),
+      storyFacts(story),
+      statusSelect(story, "row"),
+      activeSprint() && (inSprint || story.status !== "done") && h("button", {
+        class: "mini", type: "button", title: inSprint ? "Aus dem Sprint nehmen" : "In den Sprint",
+        "aria-label": inSprint ? `${story.title} aus dem Sprint nehmen` : `${story.title} in den Sprint`,
+        onclick: () => moveStory(story, { in_sprint: !inSprint }),
+      }, icon(inSprint ? "out" : "into")))),
+  subs.length > 0 && h("ul", { class: "subs" }, subs.map((sub) =>
+    h("li", { class: sub.done ? "done" : "" }, subCheck(sub), h("span", null, sub.title)))));
+}
+
+// Ein Filter blendet Einträge aus. Damit die ausgeblendeten ihren Platz behalten, wird der gezogene
+// Eintrag in die vollständige Liste neben seinen sichtbaren Nachbarn einsortiert.
+function mergeOrder(all, visible, moved) {
+  const ids = all.filter((id) => id !== moved);
+  const at = visible.indexOf(moved);
+  let index = ids.length;
+  if (at > 0) index = ids.indexOf(visible[at - 1]) + 1;
+  else if (at + 1 < visible.length) index = ids.indexOf(visible[at + 1]);
+  ids.splice(index, 0, moved);
+  return ids;
+}
+
+const zones = new WeakMap();
+const refreshSheets = new Set();
+
+// zone: kind für /api/order, ids der vollständigen Liste, set mit den Feldern, die das Ablegen hier setzt
+function sortable(node, zone, options = {}) {
+  zones.set(node, zone);
+  Sortable.create(node, {
+    animation: 140, delay: 220, delayOnTouchOnly: true, touchStartThreshold: 6,
+    forceFallback: true, fallbackOnBody: true, fallbackTolerance: 5,
+    filter: "select, input", preventOnFilter: false,
+    scrollSensitivity: 120, scrollSpeed: 12, bubbleScroll: true, ...options,
+    onStart: () => { dragging = true; },
+    onEnd: async (event) => {
+      dragging = false;
+      if (event.from === event.to && event.oldIndex === event.newIndex) {
+        if (pending) render();
+        return;
+      }
+      const target = zones.get(event.to);
+      const moved = Number(event.item.dataset.id);
+      const visible = [...event.to.children].map((child) => Number(child.dataset.id)).filter(Boolean);
+      const story = target.kind === "board" || target.kind === "stories" ? storyOf(moved) : null;
+      const before = story && { id: story.id, column_id: story.column_id, in_sprint: inActiveSprint(story) };
+      const data = { kind: target.kind, ids: mergeOrder(target.ids, visible, moved), moved, ...target.set };
+      if (await send("POST", "order", data) && before) offerUndo(before, target.set || {});
+    },
+  });
+  return node;
+}
+
+// Listen mit data-epic nehmen nur Stories dieses Epics an, alle anderen jede Story
+const storyGroup = {
+  name: "stories",
+  put: (to, from, item) => !to.el.dataset.epic || to.el.dataset.epic === item.dataset.epic,
+};
+
+function filterBar(shown, total) {
+  const set = (name) => (event) => {
+    filters[name] = event.target.value;
+    render();
+  };
+  return h("div", { class: "filters", role: "search" },
+    h("label", { class: "search-field" }, icon("search"),
+      h("input", { id: "filter-text", type: "search", placeholder: "Filtern", "aria-label": "Stories filtern", value: filters.text, autocomplete: "off", oninput: set("text") })),
+    selectBox([["", "Alle Epics"], ...state.epics.map((epic) => [epic.id, epic.title])], filters.epic, { id: "filter-epic", "aria-label": "Epic", onchange: set("epic") }),
+    selectBox([["", "Jede Priorität"], ...PRIORITIES], filters.priority, { id: "filter-priority", "aria-label": "Priorität", onchange: set("priority") }),
+    h("button", {
+      class: "chip", type: "button", id: "filter-overdue", "aria-pressed": String(filters.overdue),
+      onclick: () => { filters.overdue = !filters.overdue; render(); },
+    }, "Überfällig"),
+    filtering() && h("button", { class: "chip plain", type: "button", onclick: resetFilters }, "Zurücksetzen"),
+    filtering() && h("span", { class: "muted num small" }, `${shown} von ${total}`));
+}
+
+function resetFilters() {
+  Object.assign(filters, { text: "", epic: "", priority: "", overdue: false });
+  render();
+}
+
+function homeView() {
+  const column = ([status, label]) => {
+    const epics = state.epics.filter((epic) => epic.status === status);
+    const list = h("ul", { class: "cards", "aria-label": label }, epics.map((epic) => {
+      const stories = storiesOf(epic.id);
+      const upcoming = stories.find((story) => story.status === "doing") || stories.find((story) => story.status === "todo");
+      return h("li", {
+        class: "card epic", "data-id": epic.id, "data-color": epic.color,
+        onclick: () => { location.hash = `#/epic/${epic.id}`; },
+      },
+      h("a", { class: "title", href: `#/epic/${epic.id}`, draggable: "false" }, epic.title),
+      track(stories, epic.color),
+      h("div", { class: "facts" },
+        h("span", { class: "next" }, upcoming && status !== "done" ? `Als Nächstes: ${upcoming.title}` : ""),
+        h("span", { class: "num" }, stories.length ? `${doneCount(stories)} von ${stories.length}` : "leer")));
+    }));
+    return h("section", { class: "col" },
+      h("div", { class: "sec" }, h("h2", null, label), h("span", { class: "count num" }, String(epics.length))),
+      status === "focus" && epics.length > 2 && h("p", { class: "muted small hint" }, "Mehr als zwei auf einmal wird schnell zäh."),
+      sortable(list, { kind: "epics", ids: idsOf(epics), set: { status } }, { group: "epics" }));
+  };
+  return [
+    h("div", { class: "head" }, h("div", null, h("h1", null, "Übersicht")),
+      h("button", { class: "btn", type: "button", onclick: () => epicSheet() }, icon("plus"), "Epic")),
+    state.epics.length ? h("div", { class: "board epics" }, EPIC_STATUS.map(column)) : h("div", { class: "empty" },
+      h("h2", null, "Noch nichts eingetragen"),
+      h("p", { class: "muted" }, "Leg für jedes Projekt ein Epic an, auch für die, die gerade warten."),
+      h("button", { class: "btn primary", type: "button", onclick: () => epicSheet() }, "Erstes Epic anlegen")),
+  ];
+}
+
+function epicView(id) {
+  const epic = epicOf(id);
+  if (!epic) {
+    location.replace("#/");
+    return [];
+  }
+  const stories = storiesOf(id);
+  const list = sortable(h("ul", { class: "list" }, stories.map((story) => storyRow(story, { subs: true, showSprint: true }))),
+    { kind: "stories", ids: idsOf(stories) });
+  const input = h("input", { placeholder: "Neue Story", "aria-label": "Neue Story", maxlength: "300", id: "quick-story", autocomplete: "off" });
+  return h("div", { "data-color": epic.color },
+    h("div", { class: "head" },
+      h("a", { class: "icon", href: "#/", "aria-label": "Zur Übersicht" }, icon("back")),
+      h("div", null, h("h1", null, epic.title)),
+      h("button", { class: "icon", type: "button", "aria-label": "Epic bearbeiten", onclick: () => epicSheet(epic) }, icon("edit"))),
+    h("section", { class: "form" },
+      segment(EPIC_STATUS, epic.status, (status) => send("PATCH", `epics/${id}`, { status })),
+      track(stories, epic.color),
+      h("p", { class: "muted num" }, stories.length
+        ? `${doneCount(stories)} von ${stories.length} fertig, ${stories.length - doneCount(stories)} offen`
+        : "Noch keine Stories. Für Projekte im Backlog reichen drei bis sieben grobe Schritte."),
+      epic.description && h("p", { class: "text" }, epic.description)),
+    list,
+    h("form", {
+      class: "quick",
+      onsubmit: async (event) => {
+        event.preventDefault();
+        const title = input.value.trim();
+        if (!title) return;
+        input.value = "";
+        if (!await send("POST", "stories", { epic_id: id, title })) restore("quick-story", title);
+      },
+    }, input, h("button", { class: "btn primary", "aria-label": "Story hinzufügen" }, icon("plus"))));
+}
+
+function boardColumn(column, stories, lane) {
+  const all = stories.filter((story) => story.column_id === column.id);
+  const shown = all.filter((story) => matches(story) && (!lane || story.epic_id === lane.id));
+  const over = column.wip_limit !== null && all.length > column.wip_limit;
+  return h("section", { class: `col ${over ? "over" : ""}`, "data-id": column.id },
+    columnHead(column, all.length, over, lane),
+    sortable(h("ul", { class: "cards", "aria-label": column.name, "data-epic": lane ? lane.id : null }, shown.map(storyCard)),
+      { kind: "board", ids: idsOf(all), set: { column_id: column.id } }, { group: storyGroup }),
+    !lane && quickAdd(column));
+}
+
+function columnHead(column, count, over, lane) {
+  return h("div", { class: "sec" },
+    h("h2", { class: lane ? "" : "grip", title: lane ? null : "Ziehen, um die Spalte zu verschieben" }, column.name),
+    h("span", { class: "count num", title: column.wip_limit === null ? null : `Limit: ${column.wip_limit}` },
+      column.wip_limit === null ? String(count) : `${count} / ${column.wip_limit}`),
+    over && h("span", { class: "small late" }, "über Limit"),
+    h("span", { class: "gap" }),
+    h("button", { class: "mini", type: "button", "aria-label": `Spalte ${column.name} bearbeiten`, onclick: () => columnSheet(column) }, icon("dots")));
+}
+
+function quickAdd(column) {
+  if (!state.epics.length) return null;
+  if (addingTo !== column.id) {
+    return h("button", {
+      class: "quick-open", type: "button",
+      onclick: () => {
+        addingTo = column.id;
+        render();
+        document.getElementById("quick-column").focus();
+      },
+    }, icon("plus"), "Story");
+  }
+  const title = h("input", { id: "quick-column", maxlength: "300", placeholder: "Was ist zu tun?", "aria-label": "Titel der neuen Story", autocomplete: "off" });
+  const epic = epicSelect(Number(filters.epic) || lastEpic);
+  epic.setAttribute("aria-label", "Epic");
+  epic.addEventListener("change", () => { lastEpic = Number(epic.value); });
+  const close = () => {
+    addingTo = null;
+    render();
+  };
+  return h("form", {
+    class: "quick-add",
+    onkeydown: (event) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      close();
+    },
+    onsubmit: async (event) => {
+      event.preventDefault();
+      const text = title.value.trim();
+      if (!text) return;
+      lastEpic = Number(epic.value);
+      title.value = "";
+      if (!await send("POST", "stories", { title: text, epic_id: lastEpic, column_id: column.id, in_sprint: true })) restore("quick-column", text);
+    },
+  }, title, epic, h("div", { class: "row" }, h("button", { class: "btn primary" }, "Anlegen"), h("button", { class: "btn plain", type: "button", onclick: close }, "Fertig")));
+}
+
+// Nach einem Fehler steht der getippte Text wieder im Feld
+function restore(id, value) {
+  const input = document.getElementById(id);
+  if (!input || input.value) return;
+  input.value = value;
+  input.focus();
+}
+
+function boardView(stories) {
+  if (!prefs.lanes) {
+    return sortable(h("div", { class: "board" }, state.columns.map((column) => boardColumn(column, stories))),
+      { kind: "columns", ids: idsOf(state.columns) }, {
+        handle: ".grip", draggable: ".col", filter: null,
+        direction: () => (window.matchMedia("(min-width:900px)").matches ? "horizontal" : "vertical"),
+      });
+  }
+  const lanes = state.epics.filter((epic) => stories.some((story) => story.epic_id === epic.id && matches(story)));
+  const heads = state.columns.map((column) => {
+    const count = stories.filter((story) => story.column_id === column.id).length;
+    const over = column.wip_limit !== null && count > column.wip_limit;
+    return h("div", { class: `col ${over ? "over" : ""}` }, columnHead(column, count, over, true));
+  });
+  const board = h("div", { class: "lanes" }, h("div", { class: "board heads" }, heads), lanes.map((epic) => {
+    const own = stories.filter((story) => story.epic_id === epic.id);
+    return h("section", { class: "lane", "data-color": epic.color },
+      h("div", { class: "sec" }, h("a", { class: "epic-tag", href: `#/epic/${epic.id}` }, epic.title),
+        h("span", { class: "muted num small" }, `${doneCount(own)} von ${own.length} fertig`)),
+      h("div", { class: "board" }, state.columns.map((column) => boardColumn(column, stories, epic))));
+  }));
+  board.style.setProperty("--cols", state.columns.length);
+  return board;
+}
+
+function sprintView() {
+  const sprint = activeSprint();
+  if (!sprint) {
+    return [
+      h("div", { class: "head" }, h("div", null, h("h1", null, "Sprint"))),
+      h("div", { class: "empty" }, h("h2", null, "Gerade läuft kein Sprint"),
+        h("p", { class: "muted" }, "Leg Zeitraum und Ziel fest. Danach ziehst du Stories aus dem Backlog hinein."),
+        h("button", { class: "btn primary", type: "button", onclick: () => sprintSheet() }, "Sprint planen")),
+    ];
+  }
+  const stories = sprintStories(sprint);
+  return [
+    h("div", { class: "head" }, h("div", null, h("h1", null, sprint.name),
+      h("p", { class: "muted" }, `${shortDate(sprint.start_date)} bis ${shortDate(sprint.end_date)}, ${timing(sprint)}`),
+      sprint.goal && h("p", { class: "goal" }, sprint.goal)),
+    h("button", { class: "icon", type: "button", title: "Sprint bearbeiten", "aria-label": "Sprint bearbeiten", onclick: () => sprintSheet(sprint) }, icon("edit")),
+    stories.length
+      ? h("button", { class: "btn", type: "button", onclick: () => closeSheet(sprint) }, "Sprint abschließen")
+      : h("a", { class: "btn primary", href: "#/backlog" }, "Stories aussuchen")),
+    h("div", { class: "toolbar" }, filterBar(stories.filter(matches).length, stories.length),
+      h("div", { class: "row" },
+        h("button", { class: "chip", type: "button", id: "lanes", "aria-pressed": String(prefs.lanes), onclick: () => setPref("lanes", !prefs.lanes) }, "Nach Epic gruppieren"),
+        h("button", { class: "chip", type: "button", onclick: () => columnSheet() }, icon("plus"), "Spalte"))),
+    boardView(stories),
+  ];
+}
+
+function backlogView() {
+  const open = state.stories.filter((story) => !inActiveSprint(story) && story.status !== "done");
+  const sprint = activeSprint();
+  const planned = sprint ? sprintStories(sprint) : [];
+  const groups = ["focus", "backlog", "paused"].flatMap((status) => state.epics.filter((epic) => epic.status === status));
+  const group = (key, props, isOpen, head, list) => h("details", {
+    class: "group", ...props, open: openGroups.has(key) ? openGroups.get(key) : isOpen,
+    ontoggle: (event) => openGroups.set(key, event.currentTarget.open),
+  }, h("summary", null, head), list);
+  return h("div", null,
+    h("div", { class: "head" }, h("div", null, h("h1", null, "Backlog"),
+      h("p", { class: "muted" }, `${plural(open.length, "offene Story", "offene Stories")} außerhalb des Sprints`))),
+    h("div", { class: "toolbar" }, filterBar([...planned, ...open].filter(matches).length, planned.length + open.length)),
+    sprint ? group("sprint", {}, true,
+      [h("b", null, sprint.name), h("span", { class: "muted small" }, timing(sprint)), categoryCounts(planned)],
+      sortable(h("ul", { class: "list drop", "data-empty": "Stories hierher ziehen" }, planned.filter(matches).map((story) => storyRow(story, { epic: true }))),
+        { kind: "board", ids: idsOf(planned), set: { in_sprint: true } }, { group: storyGroup }))
+      : h("p", { class: "note" }, "Es läuft kein Sprint. ", h("a", { href: "#/sprint" }, "Sprint planen")),
+    groups.map((epic) => {
+      const items = open.filter((story) => story.epic_id === epic.id);
+      const shown = items.filter(matches);
+      if (!shown.length && (filtering() || !planned.some((story) => story.epic_id === epic.id))) return null;
+      return group(epic.id, { "data-color": epic.color }, epic.status !== "paused",
+        [h("b", { class: "dot" }, epic.title),
+          epic.status !== "backlog" && h("span", { class: "muted small" }, Object.fromEntries(EPIC_STATUS)[epic.status]),
+          h("span", { class: "count num" }, String(items.length))],
+        sortable(h("ul", { class: "list drop", "data-epic": epic.id, "data-empty": "Alles im Sprint" }, shown.map((story) => storyRow(story))),
+          { kind: "stories", ids: idsOf(storiesOf(epic.id)), set: { in_sprint: false } }, { group: storyGroup }));
+    }),
+    !open.length && !planned.length && h("div", { class: "empty" }, h("h2", null, "Backlog ist leer"),
+      h("p", { class: "muted" }, "Neue Stories legst du mit dem Plus an.")));
+}
+
+function settingsView() {
+  const current = h("input", { type: "password", autocomplete: "current-password", required: true });
+  const fresh = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: "12", maxlength: "256" });
+  return h("div", { class: "narrow" },
+    h("div", { class: "head" }, h("div", null, h("h1", null, "Einstellungen"), h("p", { class: "muted" }, `Angemeldet als ${state.user}`))),
+    h("section", { class: "form" }, h("h2", null, "Daten"),
+      h("p", { class: "muted" }, "Alle Epics, Stories, Unteraufgaben und Sprints als JSON-Datei."),
+      h("div", null, h("a", { class: "btn linkbtn", href: "/api/export", download: true }, "Daten exportieren"))),
+    h("section", { class: "form" }, h("h2", null, "Board-Spalten"),
+      h("ul", { class: "history" }, state.columns.map((column) => h("li", null,
+        h("div", null, column.name, h("div", { class: "muted small" },
+          `${Object.fromEntries(CATEGORIES)[column.category]}${column.wip_limit === null ? "" : `, Limit ${column.wip_limit}`}`)),
+        h("button", { class: "mini", type: "button", "aria-label": `Spalte ${column.name} bearbeiten`, onclick: () => columnSheet(column) }, icon("edit"))))),
+      h("div", null, h("button", { class: "btn", type: "button", onclick: () => columnSheet() }, icon("plus"), "Spalte"))),
+    h("section", null, h("form", {
+      onsubmit: async (event) => {
+        event.preventDefault();
+        try {
+          await api("POST", "password", { current: current.value, new: fresh.value });
+          event.target.reset();
+          toast("Passwort geändert. Andere Geräte sind abgemeldet.");
+        } catch (error) {
+          toast(error.message);
+        }
+      },
+    }, h("h2", null, "Passwort ändern"),
+    h("input", { type: "text", autocomplete: "username", value: state.user, hidden: true }),
+    h("label", null, "Aktuelles Passwort", current),
+    h("label", null, "Neues Passwort, mindestens 12 Zeichen", fresh),
+    h("div", null, h("button", { class: "btn" }, "Passwort ändern")))),
+    h("button", {
+      class: "btn danger", type: "button",
+      onclick: async () => {
+        try {
+          await api("POST", "logout", {});
+          state = null;
+          showLogin();
+        } catch (error) {
+          toast(error.message);
+        }
+      },
+    }, "Abmelden"));
+}
+
+function segment(options, selected, onpick) {
+  const node = h("div", { class: "seg", role: "group" });
+  options.forEach(([value, label]) => node.append(h("button", {
+    type: "button", "aria-pressed": String(value === selected),
+    onclick: (event) => {
+      node.querySelectorAll("button").forEach((button) => button.setAttribute("aria-pressed", String(button === event.currentTarget)));
+      onpick(value);
+    },
+  }, label)));
+  return node;
+}
+
+function sheet(title, content, onclose) {
+  const dialog = h("dialog", { "aria-label": title },
+    h("div", { class: "top" }, h("h2", null, title),
+      h("button", { class: "icon", type: "button", "aria-label": "Schließen", onclick: () => dialog.close() }, icon("close"))),
+    content);
+  dialog.addEventListener("pointerdown", (event) => { dialog.pressed = event.target === dialog; });
+  dialog.addEventListener("click", (event) => {
+    if (!dialog.pressed || event.target !== dialog) return;
+    const box = dialog.getBoundingClientRect();
+    const inside = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+    if (!inside) dialog.close();
+  });
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    if (onclose) onclose();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
+
+function confirmSheet(title, message, label, action) {
+  const dialog = sheet(title, h("div", { class: "form" }, h("p", null, message),
+    h("button", {
+      class: "btn danger", type: "button",
+      onclick: async () => {
+        dialog.close();
+        await action();
+      },
+    }, label)));
+}
+
+function epicSheet(epic) {
+  let color = epic ? epic.color : state.epics.length % 8;
+  let status = "backlog";
+  const title = h("input", { value: epic?.title || "", maxlength: "200", required: true, autocomplete: "off" });
+  const description = h("textarea", { value: epic?.description || "", maxlength: "10000", placeholder: "Wann ist das Projekt fertig?" });
+  const colors = h("div", { class: "colors", role: "group", "aria-label": "Farbe" }, COLOR_NAMES.map((name, index) => h("button", {
+    type: "button", "data-color": index, "aria-label": name, "aria-pressed": String(index === color),
+    onclick: (event) => {
+      color = index;
+      colors.querySelectorAll("button").forEach((button) => button.setAttribute("aria-pressed", String(button === event.currentTarget)));
+    },
+  })));
+  const dialog = sheet(epic ? "Epic bearbeiten" : "Neues Epic", h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      const data = { title: title.value, description: description.value, color };
+      if (!epic) data.status = status;
+      const result = await send(epic ? "PATCH" : "POST", epic ? `epics/${epic.id}` : "epics", data);
+      if (!result) return;
+      dialog.close();
+      if (!epic) location.hash = `#/epic/${result.id}`;
+    },
+  },
+  h("label", null, "Titel", title),
+  h("label", null, "Beschreibung", description),
+  colors,
+  !epic && segment(EPIC_STATUS.slice(0, 3), status, (value) => { status = value; }),
+  h("button", { class: "btn primary" }, epic ? "Speichern" : "Epic anlegen"),
+  epic && h("button", {
+    class: "btn danger", type: "button",
+    onclick: () => {
+      dialog.close();
+      confirmSheet("Epic löschen?", `„${epic.title}“ und ${plural(storiesOf(epic.id).length, "Story", "Stories")} werden endgültig gelöscht.`, "Epic löschen", () => send("DELETE", `epics/${epic.id}`));
+    },
+  }, "Epic löschen")));
+  if (!epic) title.focus();
+}
+
+function epicSelect(selected) {
+  const select = h("select", null, EPIC_STATUS.map(([status, label]) => {
+    const epics = state.epics.filter((epic) => epic.status === status);
+    return epics.length && h("optgroup", { label }, epics.map((epic) => h("option", { value: epic.id }, epic.title)));
+  }));
+  if (selected && epicOf(selected)) select.value = String(selected);
+  return select;
+}
+
+function captureSheet() {
+  if (!state.epics.length) {
+    epicSheet();
+    return;
+  }
+  const route = location.hash.match(/^#\/epic\/(\d+)$/);
+  const title = h("input", { maxlength: "300", required: true, autocomplete: "off" });
+  const epic = epicSelect(route ? Number(route[1]) : Number(filters.epic) || lastEpic);
+  const priority = selectBox(PRIORITIES, 3);
+  const points = h("input", { type: "number", min: "0", max: "100", inputmode: "numeric" });
+  const due = h("input", { type: "date" });
+  const notes = h("textarea", { maxlength: "10000" });
+  const inSprint = h("input", { type: "checkbox" });
+  inSprint.checked = location.hash === "#/sprint";
+  const more = h("input", { type: "checkbox" });
+  const dialog = sheet("Neue Story", h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      lastEpic = Number(epic.value);
+      const data = {
+        title: title.value, epic_id: lastEpic, in_sprint: Boolean(activeSprint()) && inSprint.checked, notes: notes.value,
+        priority: Number(priority.value), points: points.value === "" ? null : Number(points.value), due_date: due.value || null,
+      };
+      const result = await send("POST", "stories", data);
+      if (!result) return;
+      toast(`ET-${result.id} angelegt`);
+      if (!more.checked) {
+        dialog.close();
+        return;
+      }
+      title.value = notes.value = points.value = due.value = "";
+      title.focus();
+    },
+  },
+  h("label", null, "Titel", title),
+  h("label", null, "Epic", epic),
+  h("div", { class: "three" }, h("label", null, "Priorität", priority), h("label", null, "Story Points", points), h("label", null, "Fällig am", due)),
+  h("label", null, "Beschreibung", notes),
+  activeSprint() && h("label", { class: "switch" }, "Direkt in den Sprint", inSprint),
+  h("label", { class: "switch" }, "Danach gleich die nächste anlegen", more),
+  h("button", { class: "btn primary" }, "Story anlegen")));
+  title.focus();
+}
+
+// Breite Fenster zeigen die Story rechts neben dem Inhalt, schmale als Dialog
+function openStory(id) {
+  if (!docked.matches) {
+    const view = storyDetail(id, () => dialog.close());
+    refreshSheets.add(view.refresh);
+    const dialog = sheet(storyKey(storyOf(id)), view.node, () => {
+      refreshSheets.delete(view.refresh);
+      view.flush();
+    });
+    return;
+  }
+  if (detail?.id === id) return;
+  closeDetail();
+  detail = { id, ...storyDetail(id, closeDetail) };
+  render();
+  document.getElementById("aside").scrollTop = 0;
+}
+
+function closeDetail() {
+  if (!detail) return;
+  const { flush } = detail;
+  detail = null;
+  flush();
+  render();
+}
+
+// Liefert die Ansicht, flush zum Speichern offener Eingaben und refresh zum Nachziehen von Änderungen
+function storyDetail(id, close) {
+  const story = storyOf(id);
+  let deleted = false;
+  const save = (data) => send("PATCH", `stories/${id}`, data);
+  const title = h("textarea", { class: "big", rows: "1", value: story.title, maxlength: "300", "aria-label": "Titel" });
+  title.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    title.blur();
+  });
+  const notes = h("textarea", { value: story.notes, maxlength: "10000", placeholder: "Beschreibung hinzufügen" });
+  const flush = () => {
+    const now = state && storyOf(id);
+    if (!now || deleted) return;
+    const data = {};
+    if (title.value.trim() && title.value.trim() !== now.title) data.title = title.value;
+    if (notes.value.trim() !== now.notes) data.notes = notes.value;
+    if (Object.keys(data).length) save(data);
+  };
+  title.addEventListener("change", flush);
+  notes.addEventListener("change", flush);
+  const status = h("div");
+  const epic = epicSelect(story.epic_id);
+  epic.addEventListener("change", () => save({ epic_id: Number(epic.value) }));
+  const priority = selectBox(PRIORITIES, story.priority, { onchange: () => save({ priority: Number(priority.value) }) });
+  const points = h("input", { type: "number", min: "0", max: "100", inputmode: "numeric", placeholder: "Keine" });
+  points.addEventListener("change", () => {
+    if (points.checkValidity()) save({ points: points.value === "" ? null : Number(points.value) });
+    else points.reportValidity();
+  });
+  const due = h("input", { type: "date", onchange: () => save({ due_date: due.value || null }) });
+  const inSprint = h("input", { type: "checkbox", onchange: () => moveStory(storyOf(id), { in_sprint: inSprint.checked }) });
+  const sprintRow = h("label", { class: "field" }, h("span", null, "Im Sprint"), inSprint);
+  const dates = h("p", { class: "muted small" });
+  const subs = h("ul", { class: "subs" });
+  const subCount = h("span", { class: "muted num small" });
+  const drawSubs = () => {
+    const items = subsOf(id);
+    subCount.textContent = items.length ? `${items.filter((sub) => sub.done).length} von ${items.length}` : "";
+    if (subs.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+    subs.replaceChildren(...items.map((sub) => h("li", { class: sub.done ? "done" : "" },
+      subCheck(sub),
+      h("input", {
+        value: sub.title, maxlength: "300", "aria-label": "Unteraufgabe",
+        onchange: (event) => {
+          if (event.target.value.trim()) send("PATCH", `subtasks/${sub.id}`, { title: event.target.value });
+          else event.target.value = sub.title;
+        },
+      }),
+      h("button", { class: "mini", type: "button", "aria-label": `${sub.title} löschen`, onclick: () => send("DELETE", `subtasks/${sub.id}`) }, icon("trash")))));
+  };
+  const newSub = h("input", { placeholder: "Neue Unteraufgabe", "aria-label": "Neue Unteraufgabe", maxlength: "300", autocomplete: "off" });
+  const refresh = () => {
+    const now = state && storyOf(id);
+    if (!now) return;
+    const sync = (input, value) => { if (input !== document.activeElement) input.value = value; };
+    sync(title, now.title);
+    sync(notes, now.notes);
+    sync(epic, String(now.epic_id));
+    sync(priority, String(now.priority));
+    sync(points, now.points === null ? "" : String(now.points));
+    sync(due, now.due_date || "");
+    const focused = status.contains(document.activeElement);
+    status.replaceChildren(statusSelect(now, "detail"));
+    if (focused) status.firstChild.focus();
+    inSprint.checked = inActiveSprint(now);
+    sprintRow.hidden = !activeSprint();
+    dates.textContent = `Angelegt am ${shortDate(now.created_at.slice(0, 10))}${now.done_at ? `, fertig seit ${shortDate(now.done_at)}` : ""}`;
+    drawSubs();
+  };
+  const field = (label, input) => h("label", { class: "field" }, h("span", null, label), input);
+  const node = h("div", { class: "detail" }, title, status,
+    h("label", null, "Beschreibung", notes),
+    h("div", null, h("div", { class: "sec" }, h("h2", null, "Unteraufgaben"), subCount), subs, h("form", {
+      class: "quick",
+      onsubmit: async (event) => {
+        event.preventDefault();
+        const text = newSub.value.trim();
+        if (!text) return;
+        newSub.value = "";
+        if (!await send("POST", "subtasks", { story_id: id, title: text }) && !newSub.value) newSub.value = text;
+      },
+    }, newSub, h("button", { class: "btn", "aria-label": "Unteraufgabe hinzufügen" }, icon("plus")))),
+    h("div", { class: "fields" }, h("h2", null, "Details"),
+      field("Epic", epic), field("Priorität", priority), field("Story Points", points), field("Fällig am", due), sprintRow),
+    dates,
+    h("div", null, h("button", {
+      class: "btn danger", type: "button",
+      onclick: () => confirmSheet("Story löschen?", `„${storyOf(id).title}“ wird mit allen Unteraufgaben endgültig gelöscht.`, "Story löschen", async () => {
+        deleted = true;
+        if (await send("DELETE", `stories/${id}`)) close();
+        else deleted = false;
+      }),
+    }, "Story löschen")));
+  refresh();
+  return { node, flush, refresh };
+}
+
+function columnSheet(column) {
+  let category = column?.category || "doing";
+  const name = h("input", { value: column?.name || "", maxlength: "40", required: true, autocomplete: "off" });
+  const limit = h("input", { type: "number", min: "1", max: "99", inputmode: "numeric", placeholder: "Kein Limit", value: column?.wip_limit ?? "" });
+  const place = column && state.columns.findIndex((item) => item.id === column.id) + 1;
+  const position = column && selectBox(state.columns.map((_, index) => [index + 1, `${index + 1}. von links`]), place);
+  const dialog = sheet(column ? "Spalte bearbeiten" : "Neue Spalte", h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      const data = { name: name.value, category, wip_limit: limit.value === "" ? null : Number(limit.value) };
+      if (!await send(column ? "PATCH" : "POST", column ? `columns/${column.id}` : "columns", data)) return;
+      if (column && Number(position.value) !== place) {
+        const ids = idsOf(state.columns).filter((id) => id !== column.id);
+        ids.splice(Number(position.value) - 1, 0, column.id);
+        if (!await send("POST", "order", { kind: "columns", ids })) return;
+      }
+      dialog.close();
+    },
+  },
+  h("label", null, "Name", name),
+  h("div", { class: "form tight" }, segment(CATEGORIES, category, (value) => { category = value; }),
+    h("p", { class: "muted small" }, "Bestimmt, ob Stories in dieser Spalte als offen, in Arbeit oder fertig zählen.")),
+  h("div", { class: column ? "two" : "" }, h("label", null, "Limit für Stories", limit), column && h("label", null, "Position", position)),
+  h("button", { class: "btn primary" }, column ? "Speichern" : "Spalte anlegen"),
+  column && h("button", { class: "btn danger", type: "button", onclick: () => { dialog.close(); deleteColumnSheet(column); } }, "Spalte löschen")));
+  if (!column) name.focus();
+}
+
+function deleteColumnSheet(column) {
+  const count = state.stories.filter((story) => story.column_id === column.id).length;
+  const others = state.columns.filter((item) => item.id !== column.id);
+  const target = selectBox(others.map((item) => [item.id, item.name]), (others.find((item) => item.category === column.category) || others[0]).id);
+  const dialog = sheet("Spalte löschen?", h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      if (await send("DELETE", `columns/${column.id}`, { move_to: Number(target.value) })) dialog.close();
+    },
+  },
+  h("p", null, count ? `In „${column.name}“ ${count === 1 ? "liegt eine Story" : `liegen ${count} Stories`}, auch außerhalb des Sprints.` : `„${column.name}“ ist leer.`),
+  count > 0 && h("label", null, "Stories verschieben nach", target),
+  h("button", { class: "btn danger" }, "Spalte löschen")));
+}
+
+function searchSheet() {
+  let hits = [];
+  let current = 0;
+  const input = h("input", { type: "search", placeholder: "Epic, Story oder ET-Nummer", "aria-label": "Suchen", autocomplete: "off" });
+  const list = h("ul", { class: "hits" });
+  const open = (hit) => {
+    dialog.close();
+    if (hit.epic) location.hash = `#/epic/${hit.epic.id}`;
+    else openStory(hit.story.id);
+  };
+  const draw = () => list.replaceChildren(...hits.map((hit, index) => h("li", { "data-color": (hit.epic || epicOf(hit.story.epic_id)).color },
+    h("button", { type: "button", class: index === current ? "current" : "", onclick: () => open(hit) },
+      hit.epic ? [h("span", { class: "epic-tag" }, "Epic"), h("span", { class: "name" }, hit.epic.title)]
+        : [h("span", { class: "key num" }, storyKey(hit.story)), h("span", { class: "name" }, hit.story.title), h("span", { class: "muted small" }, columnOf(hit.story).name)]))));
+  const find = () => {
+    const words = input.value.trim().toLowerCase();
+    const has = (...parts) => parts.join(" ").toLowerCase().includes(words);
+    current = 0;
+    hits = !words ? [] : [
+      ...state.stories.filter((story) => storyKey(story).toLowerCase() === words || String(story.id) === words).map((story) => ({ story })),
+      ...state.epics.filter((epic) => has(epic.title)).map((epic) => ({ epic })),
+      ...state.stories.filter((story) => storyKey(story).toLowerCase() !== words && String(story.id) !== words && has(storyKey(story), story.title, story.notes))
+        .sort((a, b) => (a.status === "done") - (b.status === "done")).map((story) => ({ story })),
+    ].slice(0, 12);
+    draw();
+    if (words && !hits.length) list.append(h("li", { class: "muted" }, "Nichts gefunden"));
+  };
+  input.addEventListener("input", find);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && hits[current]) {
+      event.preventDefault();
+      open(hits[current]);
+    } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && hits.length) {
+      event.preventDefault();
+      current = (current + (event.key === "ArrowDown" ? 1 : hits.length - 1)) % hits.length;
+      draw();
+    }
+  });
+  const dialog = sheet("Suchen", h("div", { class: "form" }, input, list));
+  input.focus();
+}
+
+const SHORTCUTS = [["C", "Neue Story"], ["/", "Suchen, auch mit Strg K oder ⌘ K"], ["F", "Stories filtern"], ["1 bis 4", "Übersicht, Sprint, Backlog, Mehr"],
+  ["I", "Infoleiste ein- und ausblenden"], ["Esc", "Story in der Seitenleiste schließen"], ["?", "Diese Hilfe"]];
+
+function helpSheet() {
+  sheet("Tastenkürzel", h("ul", { class: "shortcuts" }, SHORTCUTS.map(([key, label]) => h("li", null, h("kbd", null, key), label))));
+}
+
+function sprintInputs(values) {
+  const name = h("input", { value: values.name, maxlength: "100", required: true, autocomplete: "off" });
+  const goal = h("textarea", { value: values.goal, maxlength: "1000", placeholder: "Was soll am Ende fertig sein?" });
+  const start = h("input", { type: "date", value: values.start_date, required: true });
+  const end = h("input", { type: "date", value: values.end_date, required: true });
+  if (!values.id) {
+    start.addEventListener("change", () => { if (start.value) end.value = isoDate(13, parseDate(start.value)); });
+  }
+  return {
+    nodes: [h("label", null, "Name", name), h("label", null, "Ziel", goal),
+      h("div", { class: "two" }, h("label", null, "Start", start), h("label", null, "Ende", end))],
+    read: () => ({ name: name.value, goal: goal.value, start_date: start.value, end_date: end.value }),
+  };
+}
+
+function newSprintValues(start = isoDate()) {
+  return { name: `Sprint ${state.sprints.length + 1}`, goal: "", start_date: start, end_date: isoDate(13, parseDate(start)) };
+}
+
+function sprintSheet(sprint) {
+  const inputs = sprintInputs(sprint || newSprintValues());
+  const dialog = sheet(sprint ? "Sprint bearbeiten" : "Sprint planen", h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      if (await send(sprint ? "PATCH" : "POST", sprint ? `sprints/${sprint.id}` : "sprints", inputs.read())) dialog.close();
+    },
+  }, inputs.nodes, h("button", { class: "btn primary" }, sprint ? "Speichern" : "Sprint anlegen")));
+}
+
+function closeSheet(sprint) {
+  const stories = sprintStories(sprint);
+  const open = stories.length - doneCount(stories);
+  let mode = "backlog";
+  const after = daysUntil(sprint.end_date) < 0 ? isoDate() : isoDate(1, parseDate(sprint.end_date));
+  const inputs = sprintInputs(newSprintValues(after));
+  const next = h("fieldset", { class: "form plain", hidden: true, disabled: true }, inputs.nodes);
+  const dialog = sheet("Sprint abschließen", h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      const data = mode === "next" ? { carry: true, next: inputs.read() } : { carry: false };
+      if (await send("POST", `sprints/${sprint.id}/close`, data)) {
+        dialog.close();
+        toast("Sprint abgeschlossen");
+      }
+    },
+  },
+  h("p", null, `${doneCount(stories)} von ${stories.length} Stories sind fertig.`),
+  open > 0 && h("p", { class: "muted" }, `Wohin mit ${open === 1 ? "der offenen Story" : `den ${open} offenen Stories`}?`),
+  open > 0 && segment([["backlog", "Ins Backlog"], ["next", "Nächster Sprint"]], mode, (value) => {
+    mode = value;
+    next.hidden = next.disabled = value !== "next";
+  }),
+  next,
+  h("button", { class: "btn primary" }, "Sprint abschließen")));
+}
+
+function navigation(route) {
+  const link = (href, label, name, active) => h("a", { href, "aria-current": active ? "page" : null }, icon(name), label);
+  const epics = ["focus", "backlog"].flatMap((status) => state.epics.filter((epic) => epic.status === status));
+  return [
+    link("#/", "Übersicht", "home", route === ""),
+    link("#/sprint", "Sprint", "sprint", route === "sprint"),
+    h("button", { class: "add", type: "button", "aria-label": "Neue Story", onclick: captureSheet }, icon("plus")),
+    link("#/backlog", "Backlog", "backlog", route === "backlog"),
+    link("#/settings", "Mehr", "settings", route === "settings"),
+    epics.length > 0 && h("div", { class: "nav-epics" }, h("h2", null, "Epics"), epics.map((epic) => h("a", {
+      href: `#/epic/${epic.id}`, "data-color": epic.color, "aria-current": route === `epic/${epic.id}` ? "page" : null,
+    }, h("span", { class: "dot" }, epic.title), h("span", { class: "num small" }, String(storiesOf(epic.id).filter((story) => story.status !== "done").length))))),
+  ].filter(Boolean);
+}
+
+function topbar() {
+  return h("header", { class: "topbar" },
+    h("a", { class: "brand", href: "#/" }, "Etappe"),
+    h("button", { class: "search-open", type: "button", onclick: searchSheet }, icon("search"), h("span", null, "Suchen"), h("kbd", null, "/")),
+    h("button", { class: "btn primary create", type: "button", onclick: captureSheet }, icon("plus"), "Erstellen"),
+    h("span", { class: "gap" }),
+    h("button", { class: "icon wide", type: "button", title: "Infoleiste (I)", "aria-label": "Infoleiste ein- und ausblenden", onclick: togglePanel }, icon("panel")),
+    h("button", { class: "icon wide", type: "button", title: "Tastenkürzel (?)", "aria-label": "Tastenkürzel", onclick: helpSheet }, icon("help")));
+}
+
+function togglePanel() {
+  setPref("panel", !prefs.panel);
+}
+
+// Hauptteil und Navigation entstehen bei jeder Änderung neu. Die rechte Spalte behält eine offene Story,
+// damit Eingaben darin nicht verloren gehen.
+function render() {
+  if (!state) return;
+  if (dragging || pressed) {
+    pending = true;
+    return;
+  }
+  pending = false;
+  if (filters.epic && !epicOf(Number(filters.epic))) filters.epic = "";
+  const route = location.hash.replace(/^#\/?/, "");
+  const epic = route.match(/^epic\/(\d+)$/);
+  const views = { sprint: sprintView, backlog: backlogView, settings: settingsView };
+  const content = epic ? epicView(Number(epic[1])) : (views[route] || homeView)();
+  if (!document.getElementById("main")) {
+    root.replaceChildren(h("div", { class: "shell", id: "shell" }, topbar(),
+      h("nav", { class: "nav", id: "nav", "aria-label": "Hauptmenü" }), h("main", { id: "main" }), h("aside", { id: "aside", "aria-label": "Infoleiste" })));
+  }
+  const main = document.getElementById("main");
+  const same = route === lastRoute;
+  const top = same ? window.scrollY : 0;
+  const left = same ? [...main.querySelectorAll(".board")].map((board) => board.scrollLeft) : [];
+  const active = main.contains(document.activeElement) && document.activeElement.id ? document.activeElement : null;
+  const kept = active && { id: active.id, value: active.value, start: active.tagName === "INPUT" ? active.selectionStart : null };
+  main.replaceChildren(...[content].flat().filter(Boolean));
+  document.getElementById("nav").replaceChildren(...navigation(route));
+  renderAside(route);
+  main.querySelectorAll(".board").forEach((board, index) => { board.scrollLeft = left[index] || 0; });
+  const again = kept && document.getElementById(kept.id);
+  if (again) {
+    if (again.tagName === "INPUT") again.value = kept.value;
+    again.focus({ preventScroll: true });
+    if (kept.start !== null) again.setSelectionRange(kept.start, kept.start);
+  }
+  window.scrollTo(0, top);
+  lastRoute = route;
+}
+
+function renderAside(route) {
+  const aside = document.getElementById("aside");
+  if (detail && !storyOf(detail.id)) detail = null;
+  if (detail) {
+    detail.refresh();
+    if (!aside.contains(detail.node)) {
+      aside.replaceChildren(h("div", { class: "top" }, h("h2", { class: "key num" }, icon("story"), storyKey(storyOf(detail.id))),
+        h("button", { class: "icon", type: "button", title: "Schließen (Esc)", "aria-label": "Story schließen", onclick: closeDetail }, icon("close"))), detail.node);
+    }
+    document.querySelectorAll(`#main .card[data-id="${detail.id}"]:not(.epic), #main .issue[data-id="${detail.id}"]`).forEach((node) => node.classList.add("selected"));
+  } else {
+    const top = aside.scrollTop;
+    aside.replaceChildren(...insights(route));
+    aside.scrollTop = top;
+  }
+  const empty = !aside.children.length;
+  aside.hidden = empty;
+  document.getElementById("shell").classList.toggle("no-panel", empty || (!detail && !prefs.panel));
+  refreshSheets.forEach((refresh) => refresh());
+}
+
+function showLogin() {
+  detail = null;
+  refreshSheets.clear();
+  const username = h("input", { autocomplete: "username", autocapitalize: "none", required: true, maxlength: "64" });
+  const password = h("input", { type: "password", autocomplete: "current-password", required: true, maxlength: "256" });
+  const error = h("p", { class: "error", role: "alert" });
+  const button = h("button", { class: "btn primary" }, "Anmelden");
+  root.replaceChildren(h("div", { class: "login" }, h("h1", null, "Etappe"), h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      button.disabled = true;
+      error.textContent = "";
+      try {
+        await api("POST", "login", { username: username.value, password: password.value });
+        await load();
+      } catch (problem) {
+        error.textContent = problem.message;
+        button.disabled = false;
+      }
+    },
+  }, h("label", null, "Benutzername", username), h("label", null, "Passwort", password), error, button)));
+  username.focus();
+}
+
+async function load() {
+  state = await api("GET", "state");
+  render();
+}
+
+window.addEventListener("hashchange", render);
+docked.addEventListener("change", () => (detail ? closeDetail() : render()));
+
+// Solange die Maustaste gedrückt ist, wartet das Neuzeichnen. Sonst verschwindet das Ziel unter dem Klick,
+// wenn beim Verlassen eines Feldes gerade gespeichert wird.
+// Auswahlfelder und Kontextmenüs verschlucken das Loslassen, deshalb die Ausnahme und die Prüfung bei Bewegung.
+const release = () => {
+  pressed = false;
+  if (pending) render();
+};
+document.addEventListener("pointerdown", (event) => { pressed = event.button === 0 && !event.target.closest("input, select, textarea"); }, true);
+for (const name of ["pointerup", "pointercancel", "contextmenu"]) document.addEventListener(name, () => setTimeout(release), true);
+document.addEventListener("pointermove", (event) => { if (pressed && !event.buttons) release(); }, true);
+document.addEventListener("click", () => { pressed = false; }, true);
+
+document.addEventListener("keydown", (event) => {
+  if (!state || document.querySelector("dialog")) return;
+  const key = event.key.toLowerCase();
+  if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && key === "k") {
+    event.preventDefault();
+    searchSheet();
+    return;
+  }
+  const typing = event.target.closest?.("input, textarea, select");
+  if (key === "escape") {
+    if (typing) typing.blur();
+    else closeDetail();
+    return;
+  }
+  if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
+  const go = (hash) => () => { location.hash = hash; };
+  const action = {
+    c: captureSheet, "/": searchSheet, f: () => document.getElementById("filter-text")?.focus(), i: togglePanel, "?": helpSheet,
+    1: go("#/"), 2: go("#/sprint"), 3: go("#/backlog"), 4: go("#/settings"),
+  }[key];
+  if (!action) return;
+  event.preventDefault();
+  action();
+});
+document.addEventListener("visibilitychange", () => {
+  const editing = document.querySelector("dialog") || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+  if (document.visibilityState === "visible" && state && !editing && !dragging) load().catch(() => {});
+});
+load().catch((error) => {
+  if (!root.children.length) {
+    root.replaceChildren(h("div", { class: "login" }, h("h1", null, "Etappe"), h("p", null, error.message),
+      h("button", { class: "btn primary", type: "button", onclick: () => location.reload() }, "Neu laden")));
+  }
+});
