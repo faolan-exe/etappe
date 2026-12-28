@@ -155,13 +155,16 @@ function toast(message, action, label = "Rückgängig") {
 }
 
 function hideToast() {
+  const inside = toastBox.contains(document.activeElement);
+  if (inside) document.activeElement.blur();
   toastBox.hidePopover();
+  if (inside) recoverFocus(lastArea);
 }
 
 // Ein modaler Dialog sperrt alles außerhalb. Die Meldung zieht deshalb in den obersten um, ganz nach vorn,
 // damit sie per Tastatur schnell erreichbar ist.
 function hostToast() {
-  const host = [...document.querySelectorAll("dialog[open]")].at(-1) || document.body;
+  const host = topDialog() || document.body;
   if (notice.parentNode === host) return;
   const shown = toastBox.matches(":popover-open");
   said.textContent = "";
@@ -185,6 +188,85 @@ function dodge() {
   }
   if (top > 0) toastBox.style.marginBottom = `${box.top - top}px`;
 }
+
+// Fokus: Neuzeichnen und Schließen nehmen das Element weg, auf dem er steht. Wer mit der Tastatur arbeitet, macht
+// danach am selben Eintrag weiter oder beim nächsten Nachbarn. trail merkt sich je Bereich das zuletzt benutzte
+// Element und was vor dem Neuzeichnen darum herum stand.
+const trail = new Map();
+let lastArea = null;
+let byKeyboard = true;
+const FOCUSABLE = "a[href], button, input, select, textarea, summary";
+const areaOf = (node) => (toastBox.contains(node) ? null : node.closest("dialog, #aside, #main, #nav"));
+const topDialog = () => [...document.querySelectorAll("dialog[open]")].at(-1);
+const usable = (node) => node.isConnected && node.getClientRects().length > 0;
+
+function itemOf(node) {
+  const item = node.closest("[data-id]");
+  return item && [item.tagName, ["card", "issue", "col"].find((name) => item.classList.contains(name)), item.dataset.id].join();
+}
+
+const kindOf = (node) => [node.tagName, node.type, ...[...node.classList].filter((name) => !["todo", "doing", "done", "current"].includes(name))].join();
+const nameOf = (node) => node.getAttribute("aria-label") || node.getAttribute("href") || (node.querySelector("b") || node).textContent;
+
+// Dasselbe Element nach dem Neuzeichnen: über die id, sonst an gleicher Stelle im selben Eintrag, sonst über den Namen
+function twin(node, area) {
+  if (usable(node)) return node;
+  const same = node.id && document.getElementById(node.id);
+  if (same && area.contains(same)) return same;
+  const item = itemOf(node);
+  const kind = kindOf(node);
+  return [...area.querySelectorAll(FOCUSABLE)].find((other) => kindOf(other) === kind && itemOf(other) === item
+    && (item || nameOf(other) === nameOf(node)) && usable(other));
+}
+
+// Zuerst im selben Eintrag, dann dahinter, dann davor. Beim Nachbarn nie auf einem Knopf, der gleich etwas ändert:
+// Ein zweites Enter soll nicht auch noch ihn löschen oder verschieben.
+function neighbour({ node, around }, area) {
+  const at = around.indexOf(node);
+  const item = itemOf(node);
+  const before = around.slice(0, Math.max(at, 0)).reverse();
+  const order = [...before, ...around.slice(at + 1)].filter((other) => item && itemOf(other) === item);
+  const calm = [...around.slice(at + 1), ...before].filter((other) => !other.matches(".mini, .check, .danger"));
+  for (const other of [...order, ...calm]) {
+    const found = twin(other, area);
+    if (found) return found;
+  }
+  return null;
+}
+
+function rememberFocus() {
+  trail.forEach((mark, area) => {
+    const node = area.isConnected && twin(mark.node, area);
+    if (node) trail.set(area, { node, around: [...area.querySelectorAll(FOCUSABLE)] });
+    else if (!area.isConnected) trail.delete(area);
+  });
+}
+
+function recoverFocus(area) {
+  if (!byKeyboard || document.activeElement !== document.body) return;
+  const dialog = topDialog();
+  for (const place of dialog ? [dialog] : [area, document.getElementById("main")]) {
+    const mark = place?.isConnected && trail.get(place);
+    const node = mark && (twin(mark.node, place) || neighbour(mark, place));
+    if (node) {
+      node.focus();
+      return;
+    }
+  }
+}
+
+document.addEventListener("focusin", (event) => {
+  const area = areaOf(event.target);
+  if (!area) return;
+  lastArea = area;
+  trail.set(area, { node: event.target, around: [] });
+});
+document.addEventListener("pointerdown", () => { byKeyboard = false; }, true);
+document.addEventListener("keydown", (event) => {
+  byKeyboard = true;
+  // Der Fokus bleibt auf dem Knopf, eine gehaltene Taste würde ihn also immer wieder auslösen
+  if (event.repeat && event.key === "Enter" && event.target.closest?.("button, a, summary")) event.preventDefault();
+}, true);
 
 async function api(method, path, data) {
   const started = session;
@@ -771,6 +853,7 @@ function filterBar(shown, total) {
 function resetFilters() {
   Object.assign(filters, NO_FILTER);
   render();
+  if (byKeyboard) document.getElementById("filter-text")?.focus();
 }
 
 function homeView() {
@@ -893,6 +976,7 @@ function quickAdd(column) {
   const close = () => {
     addingTo = null;
     render();
+    if (byKeyboard) document.querySelector(`.col[data-id="${column.id}"] .quick-open`)?.focus();
   };
   return h("form", {
     class: "quick-add",
@@ -1026,7 +1110,7 @@ function settingsView() {
       h("p", { class: "muted" }, "Alle Epics, Stories, Unteraufgaben und Sprints als JSON-Datei."),
       h("div", null, h("a", { class: "btn linkbtn", href: "/api/export", download: true }, "Daten exportieren"))),
     h("section", { class: "form" }, h("h2", null, "Board-Spalten"),
-      h("ul", { class: "history" }, state.columns.map((column) => h("li", null,
+      h("ul", { class: "history" }, state.columns.map((column) => h("li", { "data-id": column.id },
         h("div", null, column.name, h("div", { class: "muted small" },
           `${Object.fromEntries(CATEGORIES)[column.category]}${column.wip_limit === null ? "" : `, Limit ${column.wip_limit}`}`)),
         h("button", { class: "mini", type: "button", "aria-label": `Spalte ${column.name} bearbeiten`, onclick: () => columnSheet(column) }, icon("edit"))))),
@@ -1086,6 +1170,8 @@ function sheet(title, content, { onclose, ask = true } = {}) {
     h("div", { class: "top" }, h("h2", null, title),
       h("button", { class: "icon", type: "button", "aria-label": "Schließen", onclick: () => dismiss(dialog) }, icon("close"))),
     content);
+  const opener = document.activeElement;
+  const area = lastArea;
   const beside = (event) => {
     const box = dialog.getBoundingClientRect();
     return event.target === dialog
@@ -1116,6 +1202,7 @@ function sheet(title, content, { onclose, ask = true } = {}) {
     hostToast();
     dialog.remove();
     if (onclose) onclose();
+    if (opener !== document.body) recoverFocus(area);
   });
   document.body.append(dialog);
   dialog.showModal();
@@ -1260,6 +1347,7 @@ function closeDetail() {
   detail = null;
   flush();
   render();
+  recoverFocus(document.getElementById("main"));
 }
 
 // Hinter die letzte der früheren Vorgängerinnen, die es noch gibt. Scheitert es, bleibt der Text als Hinweis stehen.
@@ -1269,6 +1357,13 @@ async function restoreSub(storyId, title, done, earlier) {
   const left = idsOf(subsOf(storyId));
   const after = earlier.filter((id) => left.includes(id)).at(-1) ?? null;
   create(Symbol(title), { story: storyId }, "subtasks", { story_id: storyId, title, done, after });
+}
+
+// Wie replaceChildren, aber an der Stelle at bleibt node im Dokument und behält so Fokus und Cursor
+function replaceAround(node, nodes, at) {
+  [...node.parentNode.children].forEach((other) => { if (other !== node) other.remove(); });
+  node.before(...nodes.slice(0, at));
+  node.after(...nodes.slice(at + 1));
 }
 
 // Liefert die Ansicht, flush zum Speichern offener Eingaben und refresh zum Nachziehen von Änderungen
@@ -1345,10 +1440,7 @@ function storyDetail(id, close) {
   const drawSubs = () => {
     const items = subsOf(id);
     subCount.textContent = items.length ? `${items.filter((sub) => sub.done).length} von ${items.length}` : "";
-    if (subs.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
-    const grip = document.activeElement?.closest(".grip");
-    const held = subs.contains(grip) && grip.parentNode.dataset.id;
-    subs.replaceChildren(...items.map((sub) => h("li", { class: sub.done ? "done" : "", "data-id": sub.id },
+    const rows = items.map((sub) => h("li", { class: sub.done ? "done" : "", "data-id": sub.id },
       items.length > 1 && subGrip(sub),
       subCheck(sub),
       h("input", {
@@ -1356,8 +1448,21 @@ function storyDetail(id, close) {
         oninput: (event) => keepDraft("subtasks", sub.id, "title", id, event.target.value),
         onchange: (event) => flushTitle(event.target, "subtasks", sub.id),
       }),
-      h("button", { class: "mini", type: "button", "aria-label": `${sub.title} löschen`, onclick: once(() => removeSub(sub)) }, icon("trash")))));
-    if (held) subs.querySelector(`[data-id="${held}"] .grip`)?.focus();
+      h("button", { class: "mini", type: "button", "aria-label": `${sub.title} löschen`, onclick: once(() => removeSub(sub)) }, icon("trash"))));
+    // Das Feld unter dem Cursor bleibt stehen, nur drumherum entsteht alles neu
+    const input = subs.contains(document.activeElement) && document.activeElement.tagName === "INPUT" ? document.activeElement : null;
+    const row = input?.closest("li");
+    const at = items.findIndex((sub) => String(sub.id) === row?.dataset.id);
+    if (at < 0) {
+      subs.replaceChildren(...rows);
+      return;
+    }
+    const parts = [...rows[at].children];
+    const twinAt = parts.findIndex((part) => part.tagName === "INPUT");
+    if (input.value !== parts[twinAt].value) input.value = parts[twinAt].value;
+    row.className = rows[at].className;
+    replaceAround(input, parts, twinAt);
+    replaceAround(row, rows, at);
   };
   const newKey = `stories/${id}/new`;
   const newSub = quickInput(newKey, { story: id }, { placeholder: "Neue Unteraufgabe", "aria-label": "Neue Unteraufgabe" });
@@ -1607,6 +1712,9 @@ function render() {
   }
   const main = document.getElementById("main");
   const same = route === lastRoute;
+  const held = document.activeElement === document.body ? null : areaOf(document.activeElement);
+  if (!same) trail.delete(main);
+  rememberFocus();
   const top = same ? window.scrollY : 0;
   const left = same ? [...main.querySelectorAll(".board")].map((board) => board.scrollLeft) : [];
   const active = main.contains(document.activeElement) && document.activeElement.id ? document.activeElement : null;
@@ -1621,6 +1729,13 @@ function render() {
     if (kept.start !== null) again.setSelectionRange(kept.start, kept.start);
   }
   window.scrollTo(0, top);
+  if (held && (same || held !== main)) recoverFocus(held);
+  // In einer neuen Ansicht geht es bei der Überschrift weiter
+  if (!same && byKeyboard && document.activeElement === document.body) {
+    const title = main.querySelector("h1");
+    title.tabIndex = -1;
+    title.focus({ preventScroll: true });
+  }
   lastRoute = route;
   drawn = performance.now();
   dodge();
@@ -1736,7 +1851,7 @@ document.addEventListener("keydown", (event) => {
     // Selbst schließen: Ein zweites Esc könnte sonst mehrere Dialoge auf einmal schließen, auch ungefragt
     if (key !== "escape" || event.isComposing) return;
     event.preventDefault();
-    const dialog = [...document.querySelectorAll("dialog[open]")].at(-1);
+    const dialog = topDialog();
     if (dialog && !event.repeat) dismiss(dialog);
     return;
   }

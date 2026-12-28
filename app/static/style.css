@@ -14,6 +14,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:0;padding:0;text-align:inherit}
 a{color:var(--accent)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+h1:focus{outline:0}
 svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
 [data-color="0"]{--c:var(--c0)}[data-color="1"]{--c:var(--c1)}[data-color="2"]{--c:var(--c2)}[data-color="3"]{--c:var(--c3)}[data-color="4"]{--c:var(--c4)}[data-color="5"]{--c:var(--c5)}[data-color="6"]{--c:var(--c6)}[data-color="7"]{--c:var(--c7)}
 

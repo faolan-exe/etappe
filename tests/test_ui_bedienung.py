@@ -156,3 +156,230 @@ def test_passwort_ist_beim_absenden_wieder_verdeckt(api, open_page):
     page.get_by_role("button", name="Passwort ändern").click()
     expect(page.locator("#toast")).to_contain_text("stimmt nicht")
     assert (fresh.get_attribute("type"), fresh.input_value()) == ("password", PASSWORD + "-neu")
+
+
+# Fokus
+
+def focused(page):
+    """Wo der Fokus steht: Name des Elements und Titel des Eintrags, zu dem es gehört."""
+    page.wait_for_timeout(250)
+    return page.evaluate("""() => {
+        const node = document.activeElement;
+        const item = node.closest("li");
+        const title = item?.querySelector(".title, .check + input, .check + span");
+        const name = node.getAttribute("aria-label") || node.textContent || node.id || node.tagName;
+        return [name, title && (title.tagName === "INPUT" ? title.value : title.textContent)];
+    }""")
+
+
+def stories(api, *titles, in_sprint=False, **fields):
+    epic = (api.state()["epics"] or [api.call("POST", "epics", {"title": "E"})])[0]["id"]
+    return [api.call("POST", "stories", {"epic_id": epic, "title": title, "in_sprint": in_sprint, **fields})["id"]
+            for title in titles]
+
+
+def test_fokus_folgt_der_karte_beim_pfeil(api, open_page):
+    sprint(api)
+    stories(api, "A", "B", in_sprint=True)
+    page = open_page("sprint")
+    page.get_by_role("button", name="A nach In Arbeit").focus()
+    page.keyboard.press("Enter")
+    assert focused(page) == ["A nach Fertig", "A"]
+    page.keyboard.press("Enter")
+    assert focused(page) == ["A", "A"]  # In der letzten Spalte gibt es keinen Pfeil mehr
+
+
+def test_gehaltene_eingabetaste_schiebt_nur_einmal(api, open_page):
+    """Weil der Fokus auf der Karte bleibt, würde die Tastenwiederholung sie sonst durch alle Spalten schicken."""
+    sprint(api)
+    stories(api, "A", in_sprint=True)
+    page = open_page("sprint")
+    page.get_by_role("button", name="A nach In Arbeit").focus()
+    page.keyboard.down("Enter")
+    for _ in range(5):
+        page.wait_for_timeout(100)
+        page.keyboard.down("Enter")
+    page.keyboard.up("Enter")
+    assert by_title(api, "A")["status"] == "doing"
+
+
+def test_fokus_nach_dem_sprint_pfeil(api, open_page):
+    sprint(api)
+    stories(api, "A", "B")
+    page = open_page("backlog")
+    page.get_by_role("button", name="A in den Sprint").focus()
+    page.keyboard.press("Enter")
+    assert focused(page) == ["A aus dem Sprint nehmen", "A"]
+
+
+def test_fokus_auf_dem_nachbarn_wenn_die_story_verschwindet(api, open_page):
+    stories(api, "A", "B", "C")
+    page = open_page("backlog")
+    for title, neighbour in (("B", "C"), ("C", "A")):
+        page.get_by_label(f"Status von {title}").focus()
+        page.keyboard.press("Shift")
+        page.get_by_label(f"Status von {title}").select_option(label="Fertig")
+        assert focused(page)[1] == neighbour
+    page.get_by_label("Status von A").focus()
+    page.keyboard.press("Shift")
+    page.get_by_label("Status von A").select_option(label="Fertig")
+    assert focused(page)[0] != "BODY" and page.evaluate("document.activeElement !== document.body")
+
+
+def test_fokus_nach_haken_und_papierkorb(api, open_page):
+    story = api.new_story()
+    for title in ("a", "b"):
+        api.call("POST", "subtasks", {"story_id": story, "title": title})
+    page = open_page(f"epic/{api.state()['epics'][0]['id']}")
+    page.locator("#main").get_by_role("checkbox", name="a").focus()
+    page.keyboard.press("Space")
+    assert focused(page) == ["a", "a"]
+    assert page.locator("#main").get_by_role("checkbox", name="a").get_attribute("aria-checked") == "true"
+    page.locator("#main .issue .title").focus()
+    page.keyboard.press("Enter")
+    assert focused(page)[0] == "Story"
+    area = page.locator("#aside")
+    area.get_by_role("checkbox", name="b").focus()
+    page.keyboard.press("Space")
+    assert focused(page) == ["b", "b"]
+    area.get_by_role("button", name="a löschen").focus()
+    page.keyboard.press("Enter")
+    # Im Titel des Nachbarn, nicht auf dessen Papierkorb: Ein zweites Enter soll nichts löschen
+    assert focused(page) == ["Unteraufgabe", "b"]
+    page.keyboard.press("Enter")
+    area.get_by_role("button", name="b löschen").focus()
+    page.keyboard.press("Enter")
+    assert focused(page)[0] == "Neue Unteraufgabe"
+    assert api.state()["subtasks"] == []
+
+
+def test_fokus_nach_rueckgaengig(api, open_page):
+    sprint(api)
+    stories(api, "A", "B", in_sprint=True)
+    page = open_page("sprint")
+    page.get_by_role("button", name="A nach In Arbeit").focus()
+    page.keyboard.press("Enter")
+    page.locator("#toast button").focus()
+    page.keyboard.press("Enter")
+    assert focused(page) == ["A nach In Arbeit", "A"]
+
+
+@pytest.mark.parametrize("size", [PHONE, WIDE], ids=["390", "1440"])
+def test_fokus_nach_dem_schliessen_der_story(api, open_page, size):
+    stories(api, "A", "B")
+    page = open_page(f"epic/{api.state()['epics'][0]['id']}", size)
+    page.locator("#main .title", has_text="B").focus()
+    page.keyboard.press("Enter")
+    area = page.locator("#aside" if size == WIDE else "dialog")
+    area.locator("textarea").nth(1).fill("Text")
+    page.keyboard.press("Escape")
+    if size == WIDE:
+        page.keyboard.press("Escape")
+        area.get_by_label("Priorität").wait_for(state="detached")
+    expect(page.locator("dialog")).to_have_count(0)
+    assert focused(page) == ["B", "B"]
+
+
+def test_fokus_nach_story_loeschen(api, open_page):
+    stories(api, "A", "B", "C")
+    page = open_page(f"epic/{api.state()['epics'][0]['id']}")
+    page.locator("#main .title", has_text="B").focus()
+    page.keyboard.press("Enter")
+    page.get_by_role("button", name="Story löschen").focus()
+    page.keyboard.press("Enter")
+    page.locator("dialog .danger").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("dialog")).to_have_count(0)
+    assert focused(page) == ["C", "C"]
+
+
+def test_fokus_nach_dialogen(api, open_page):
+    sprint(api)
+    stories(api, "A", in_sprint=True)
+    page = open_page("sprint")
+    page.get_by_role("button", name="Spalte", exact=True).focus()
+    page.keyboard.press("Enter")
+    page.keyboard.press("Escape")
+    assert focused(page)[0] == "Spalte"
+    page.get_by_role("button", name="Sprint bearbeiten").focus()
+    page.keyboard.press("Enter")
+    page.get_by_label("Ziel").fill("Neues Ziel")
+    page.get_by_role("button", name="Speichern").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#main .goal")).to_have_text("Neues Ziel")
+    assert focused(page)[0] == "Sprint bearbeiten"
+
+
+def test_fokus_nach_schnelleingabe_und_filter(api, open_page):
+    sprint(api)
+    stories(api, "A", in_sprint=True)
+    page = open_page("sprint")
+    page.locator(".quick-open").first.focus()
+    page.keyboard.press("Enter")
+    assert focused(page)[0] == "Titel der neuen Story"
+    page.keyboard.press("Escape")
+    assert focused(page)[0] == "Story"
+    page.fill("#filter-text", "xyz")
+    page.get_by_role("button", name="Filter zurücksetzen").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#filter-text")).to_be_focused()
+
+
+def test_fokus_beim_wechsel_der_ansicht(api, open_page):
+    stories(api, "A")
+    page = open_page()
+    page.locator("#nav a", has_text="Backlog").focus()
+    page.keyboard.press("Enter")
+    assert focused(page)[0] == "Backlog"
+    page.keyboard.press("1")
+    page.locator(".card.epic .title").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_selector("#quick-story")
+    assert page.evaluate("document.activeElement.tagName") == "H1"
+
+
+def test_maus_laesst_den_fokus_in_ruhe(api, open_page):
+    sprint(api)
+    stories(api, "A", "B", in_sprint=True)
+    page = open_page("sprint")
+    page.get_by_role("button", name="A nach In Arbeit").click()
+    page.wait_for_timeout(200)
+    assert page.evaluate("document.activeElement === document.body")
+    page.locator(".card .title", has_text="B").click()
+    page.wait_for_timeout(200)
+    assert page.evaluate("document.querySelectorAll(':focus-visible').length") == 0
+
+
+def test_unteraufgaben_werden_neben_dem_fokus_aktuell(api, open_page):
+    """Steht der Fokus in einem Titel, bleiben Eingabe und Cursor, die übrigen Zeilen ziehen nach."""
+    story = api.new_story()
+    a, b, c = (api.call("POST", "subtasks", {"story_id": story, "title": title})["id"] for title in "abc")
+    page, area = open_story(api, open_page)
+    field = area.get_by_label("Unteraufgabe", exact=True).nth(1)
+    field.fill("b, noch nicht fertig")
+    field.evaluate("node => { node.setSelectionRange(3, 3); node.mark = 1; }")
+    api.call("DELETE", f"subtasks/{a}")
+    api.call("PATCH", f"subtasks/{b}", {"done": True})
+    api.call("POST", "subtasks", {"story_id": story, "title": "d"})
+    api.call("POST", "order", {"kind": "subtasks", "ids": [c, b]})
+    page.evaluate("load()")
+    rows = area.locator(".subs li")
+    expect(rows).to_have_count(3)
+    assert [rows.nth(at).locator("input").input_value() for at in range(3)] == ["c", "b, noch nicht fertig", "d"]
+    expect(rows.nth(1).get_by_role("checkbox")).to_have_attribute("aria-checked", "true")
+    assert page.evaluate("[document.activeElement.mark, document.activeElement.selectionStart]") == [1, 3]
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(200)
+    assert "b, noch nicht fertig" in [sub["title"] for sub in api.state()["subtasks"]]
+
+
+def test_geloeschte_unteraufgabe_bleibt_nicht_unter_dem_fokus_stehen(api, open_page):
+    story = api.new_story()
+    a, b = (api.call("POST", "subtasks", {"story_id": story, "title": title})["id"] for title in "ab")
+    page, area = open_story(api, open_page)
+    area.get_by_label("Unteraufgabe", exact=True).first.click()
+    page.keyboard.press("End")
+    api.call("DELETE", f"subtasks/{a}")
+    page.evaluate("load()")
+    expect(area.locator(".subs li")).to_have_count(1)
+    assert focused(page) == ["Unteraufgabe", "b"]
