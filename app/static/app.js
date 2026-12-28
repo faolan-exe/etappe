@@ -304,6 +304,7 @@ function resume() {
     dialog.showModal();
     hostToast();
   }
+  tieHistory();
   drafts.forEach((draft) => saveDraft(draft));
 }
 
@@ -315,6 +316,7 @@ function forget() {
   refreshSheets.clear();
   Object.assign(filters, NO_FILTER);
   document.querySelectorAll("dialog").forEach((dialog) => dialog.remove());
+  tieHistory();
 }
 
 function adopt(result) {
@@ -905,7 +907,8 @@ function epicStatusSelect(epic) {
 function epicView(id) {
   const epic = epicOf(id);
   if (!epic) {
-    location.replace("#/");
+    // Gerade in einem Dialog gelöscht: Erst muss dessen Eintrag im Verlauf weg, siehe popstate
+    if (!guarded()) location.replace("#/");
     return [];
   }
   const stories = storiesOf(id);
@@ -1161,6 +1164,50 @@ function segment(options, selected, onpick) {
   return node;
 }
 
+// Browser-Zurück schließt zuerst den offenen Dialog. Solange einer offen ist, liegt dafür ein eigener Eintrag im
+// Verlauf, egal wie viele übereinander stehen. moving: Der laufende Wechsel im Verlauf kommt von uns.
+let moving = false;
+let guardedHash = "";
+let visitNext = null;
+const guarded = () => Boolean(history.state?.dialog);
+
+// Gleicht den Verlauf an: ein Eintrag, wenn ein Dialog offen ist, sonst keiner. So verschluckt kein toter Eintrag ein Zurück.
+function tieHistory() {
+  if (moving) return;
+  if (topDialog() && !guarded()) {
+    guardedHash = location.hash;
+    history.pushState({ dialog: true }, "");
+  } else if (!topDialog() && guarded()) {
+    moving = true;
+    history.back();
+  }
+}
+
+// Wechselt die Ansicht. Aus einem Dialog heraus ersetzt sie dessen Eintrag.
+function visit(hash) {
+  if (moving) visitNext = hash;
+  else if (guarded()) location.replace(hash);
+  else location.hash = hash;
+}
+
+window.addEventListener("popstate", () => {
+  if (!moving && topDialog() && !guarded()) {
+    moving = true;
+    dismiss(topDialog());
+    // Noch einer offen, etwa die Rückfrage: wieder vor auf den Eintrag des Dialogs
+    if (topDialog() && location.hash === guardedHash) {
+      history.forward();
+      return;
+    }
+  }
+  moving = false;
+  tieHistory();
+  if (state && !document.querySelector("#main h1")) render();
+  if (visitNext === null || moving) return;
+  visit(visitNext);
+  visitNext = null;
+});
+
 const inputsOf = (dialog) => JSON.stringify([...dialog.querySelectorAll("input, select, textarea, [aria-pressed]")]
   .map((node) => (node.type === "checkbox" ? node.checked : node.getAttribute("aria-pressed") ?? node.value)));
 
@@ -1202,11 +1249,13 @@ function sheet(title, content, { onclose, ask = true } = {}) {
     hostToast();
     dialog.remove();
     if (onclose) onclose();
+    tieHistory();
     if (opener !== document.body) recoverFocus(area);
   });
   document.body.append(dialog);
   dialog.showModal();
   hostToast();
+  tieHistory();
   return dialog;
 }
 
@@ -1246,7 +1295,7 @@ function epicSheet(epic) {
     const result = await send(epic ? "PATCH" : "POST", epic ? `epics/${epic.id}` : "epics", data);
     if (!result) return;
     dialog.close();
-    if (!epic) location.hash = `#/epic/${result.id}`;
+    if (!epic) visit(`#/epic/${result.id}`);
   },
   h("label", null, "Titel", title),
   h("label", null, "Beschreibung", description),
@@ -1571,7 +1620,7 @@ function searchSheet() {
   const list = h("ul", { class: "hits" });
   const open = (hit) => {
     dialog.close();
-    if (hit.epic) location.hash = `#/epic/${hit.epic.id}`;
+    if (hit.epic) visit(`#/epic/${hit.epic.id}`);
     else openStory(hit.story.id);
   };
   const draw = () => list.replaceChildren(...hits.map((hit, index) => h("li", { "data-color": (hit.epic || epicOf(hit.story.epic_id)).color },
@@ -1768,6 +1817,7 @@ function showLogin() {
   state = detail = null;
   refreshSheets.clear();
   document.querySelectorAll("dialog").forEach((dialog) => dialog.remove());
+  tieHistory();
   const username = h("input", { autocomplete: "username", autocapitalize: "none", required: true, maxlength: "64" });
   const password = h("input", { type: "password", autocomplete: "current-password", required: true, maxlength: "256" });
   const error = h("p", { class: "error", role: "alert" });
@@ -1867,7 +1917,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
-  const go = (hash) => () => { location.hash = hash; };
+  const go = (hash) => () => visit(hash);
   const action = {
     c: captureSheet, "/": searchSheet, f: () => document.getElementById("filter-text")?.focus(), i: togglePanel, "?": helpSheet,
     1: go("#/"), 2: go("#/sprint"), 3: go("#/backlog"), 4: go("#/settings"),
@@ -1883,6 +1933,7 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("beforeunload", (event) => {
   if (drafts.size || parked.length || document.activeElement.unsettled || [...document.querySelectorAll("dialog")].some((dialog) => dialog.touched())) event.preventDefault();
 });
+tieHistory(); // Nach dem Neuladen bei offenem Dialog
 load().catch((error) => {
   if (!root.children.length) {
     root.replaceChildren(h("div", { class: "login" }, h("h1", null, "Etappe"), h("p", null, error.message),
