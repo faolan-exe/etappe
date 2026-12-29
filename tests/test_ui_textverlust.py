@@ -313,6 +313,56 @@ def test_fehlgeschlagenes_laden_blockiert_das_speichern_nicht(api, open_page):
     assert api.state()["stories"][0]["status"] == "done"
 
 
+# Wechsel der Ansicht bei offener Story in der Leiste
+
+def story_after_backlog(api, open_page):
+    """Kommt vom Backlog ins Epic, damit Browser-Zurück den Cursor im Feld der offenen Story lässt."""
+    page = open_page("backlog")
+    page.locator("#nav .nav-epics a").first.click()
+    page.locator("#main .issue .title").click()
+    return page, page.locator("#aside")
+
+
+def test_ansichtswechsel_speichert_angefangene_eingaben(api, open_page):
+    story = api.new_story(points=5)
+    for label, value in (("Beschreibung", TEXT), ("Titel", "Neuer Titel"), ("Story Points", "8")):
+        page, aside = story_after_backlog(api, open_page)
+        aside.get_by_label(label).focus()
+        page.keyboard.press("ControlOrMeta+a")
+        page.keyboard.type(value)
+        with page.expect_response("**/api/stories/*") as answer:
+            page.go_back()
+        assert answer.value.ok
+        expect(page.locator("#main h1")).to_have_text("Backlog")
+        expect(aside.locator(".detail")).to_have_count(0)
+        expect(page.locator("#main .unsaved")).to_have_count(0)
+    saved = api.story(story)
+    assert (saved["notes"], saved["title"], saved["points"]) == (TEXT, "Neuer Titel", 8)
+
+
+def test_ansichtswechsel_ohne_server_verliert_nichts(api, open_page):
+    story = api.new_story()
+    page, aside = story_after_backlog(api, open_page)
+    page.route("**/api/**", lambda route: route.abort())
+    aside.locator("textarea").nth(1).fill(TEXT)
+    page.go_back()
+    note = page.locator("#main .unsaved")
+    expect(note).to_contain_text(f"ET-{story} enthält ungespeicherten Text")
+    page.unroute("**/api/**")
+    note.get_by_role("button", name="Öffnen").click()
+    assert aside.locator("textarea").nth(1).input_value() == TEXT
+
+
+def test_ansichtswechsel_meldet_ungueltige_werte(api, open_page):
+    story = api.new_story(points=5)
+    page, aside = story_after_backlog(api, open_page)
+    aside.get_by_label("Story Points").fill("150")
+    page.go_back()
+    expect(aside.locator(".detail")).to_have_count(0)
+    expect(page.locator("#toast")).to_contain_text("Story Points nicht gespeichert. Nur ganze Zahlen von 0 bis 100.")
+    assert api.story(story)["points"] == 5
+
+
 # Sitzung
 
 def test_session_abgelaufen_text_bleibt(api, open_page):

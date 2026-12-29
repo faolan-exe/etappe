@@ -632,6 +632,108 @@ def test_adresse_bei_offenem_dialog_getippt(api, open_page):
         page.wait_for_timeout(100)
 
 
+# Story in der Leiste beim Wechsel der Ansicht
+
+def docked_story(api, open_page):
+    """Kommt von der Übersicht ins Epic und öffnet dort die Story „A“ in der Leiste."""
+    sprint(api)
+    stories(api, "A", in_sprint=True, points=5)
+    page = open_page()
+    page.locator(".card.epic .title").click()
+    page.locator("#main .issue .title").click()
+    expect(page.locator("#aside .detail")).to_have_count(1)
+    return page, page.locator("#aside")
+
+
+@pytest.mark.parametrize("change, title, box", [
+    (lambda page: page.locator("#nav a", has_text="Sprint").click(), "S1", "Burndown"),
+    (lambda page: page.keyboard.press("3"), "Backlog", None),
+    (lambda page: page.locator("#nav a", has_text="Zweites").click(), "Zweites", "Fortschritt"),
+    (lambda page: page.go_back(), "Übersicht", "Auf einen Blick"),
+], ids=["klick", "taste", "epic", "zurueck"])
+def test_wechsel_der_ansicht_schliesst_die_story_in_der_leiste(api, open_page, change, title, box):
+    page, aside = docked_story(api, open_page)
+    api.call("POST", "epics", {"title": "Zweites", "status": "focus"})
+    page.evaluate("load()")
+    expect(page.locator("#nav")).to_contain_text("Zweites")
+    change(page)
+    expect(page.locator("#main h1")).to_contain_text(title)
+    expect(aside.locator(".detail")).to_have_count(0)
+    expect(aside.locator(".box").first).to_be_visible()
+    if box:
+        expect(aside).to_contain_text(box)
+
+
+def test_story_schliesst_auch_beim_wechsel_in_ein_epic(api, open_page):
+    sprint(api)
+    stories(api, "A", in_sprint=True)
+    page = open_page("sprint")
+    page.locator("#main .card .title").click()
+    expect(page.locator("#aside .detail")).to_have_count(1)
+    page.evaluate("id => { location.hash = `#/epic/${id}`; }", api.state()["epics"][0]["id"])
+    page.wait_for_selector("#quick-story")
+    expect(page.locator("#aside .detail")).to_have_count(0)
+
+
+def test_story_bleibt_in_derselben_ansicht_offen(api, open_page):
+    page, aside = docked_story(api, open_page)
+    aside.locator("textarea").nth(1).fill("Text")
+    with page.expect_response("**/api/stories/*"):
+        page.locator("#main h1").click()
+    page.evaluate("load()")
+    page.locator("#nav .nav-epics a").first.click()
+    page.wait_for_timeout(200)
+    expect(aside.locator("textarea").nth(1)).to_have_value("Text")
+
+
+def test_uebersicht_mit_und_ohne_schraegstrich_ist_dieselbe_ansicht(api, open_page):
+    story, = stories(api, "A")
+    page = open_page()
+    page.evaluate("id => { history.replaceState(null, '', location.pathname); openStory(id); }", story)
+    page.locator("#nav a", has_text="Übersicht").click()
+    page.wait_for_timeout(200)
+    assert view(page) == "/"
+    expect(page.locator("#aside .detail")).to_have_count(1)
+
+
+def test_story_gleich_nach_dem_wechsel_geoeffnet_bleibt_offen(api, open_page):
+    """hashchange kommt erst, wenn die Story der neuen Ansicht schon offen ist."""
+    page, aside = docked_story(api, open_page)
+    second, = stories(api, "B")
+    page.evaluate("load()")
+    expect(page.locator("#main .issue")).to_have_count(2)
+    page.evaluate("id => { location.hash = '#/backlog'; openStory(id); }", second)
+    expect(page.locator("#main h1")).to_have_text("Backlog")
+    page.wait_for_timeout(200)
+    expect(aside.locator("textarea").first).to_have_value("B")
+
+
+def test_story_ist_nach_der_anmeldung_wieder_offen(api, open_page):
+    page, aside = docked_story(api, open_page)
+    page.context.clear_cookies()
+    page.evaluate("load().catch(() => {})")
+    page.wait_for_selector("input[autocomplete=username]")
+    page.evaluate("location.hash = '#/sprint'")
+    page.fill("input[autocomplete=username]", "eins")
+    page.fill("input[type=password]", PASSWORD)
+    page.keyboard.press("Enter")
+    expect(page.locator("#main h1")).to_contain_text("S1")
+    page.wait_for_timeout(200)
+    expect(aside.locator("textarea").first).to_have_value("A")
+
+
+@pytest.mark.parametrize("change", [lambda page: page.keyboard.press("3"), lambda page: page.go_back()],
+                         ids=["taste", "zurueck"])
+def test_fokus_beim_wechsel_mit_offener_story(api, open_page, change):
+    page, aside = docked_story(api, open_page)
+    aside.get_by_role("button", name="Story schließen").focus()
+    page.keyboard.press("Shift")
+    change(page)
+    expect(aside.locator(".detail")).to_have_count(0)
+    page.wait_for_timeout(200)
+    assert page.evaluate("document.activeElement === document.querySelector('#main h1')")
+
+
 # Schmale Fenster
 
 LONG = "Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichenverordnung"

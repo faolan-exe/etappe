@@ -1385,7 +1385,7 @@ function openStory(id) {
   }
   if (detail?.id === id) return;
   closeDetail();
-  detail = { id, ...storyDetail(id, closeDetail) };
+  detail = { id, route: currentRoute(), ...storyDetail(id, closeDetail) };
   render();
   document.getElementById("aside").scrollTop = 0;
 }
@@ -1397,6 +1397,18 @@ function closeDetail() {
   flush();
   render();
   recoverFocus(document.getElementById("main"));
+}
+
+// Eine Story in der Leiste gehört zu der Ansicht, in der sie geöffnet wurde. Läuft in render(), zeichnet also nicht selbst.
+function leaveDetail(route) {
+  if (!detail || detail.route === route) return;
+  const { flush } = detail;
+  const aside = document.getElementById("aside");
+  detail = null;
+  // Bei Browser-Zurück steht der Cursor noch im Feld. Erst das Verlassen prüft und speichert Zahl und Datum.
+  if (aside.contains(document.activeElement)) document.activeElement.blur();
+  flush();
+  aside.scrollTop = 0;
 }
 
 // Hinter die letzte der früheren Vorgängerinnen, die es noch gibt. Scheitert es, bleibt der Text als Hinweis stehen.
@@ -1743,8 +1755,10 @@ function togglePanel() {
   setPref("panel", !prefs.panel);
 }
 
+const currentRoute = () => location.hash.replace(/^#\/?/, "");
+
 // Hauptteil und Navigation entstehen bei jeder Änderung neu. Die rechte Spalte behält eine offene Story,
-// damit Eingaben darin nicht verloren gehen.
+// damit Eingaben darin nicht verloren gehen, bis die Ansicht wechselt.
 function render() {
   if (!state) return;
   if (dragging || pressed) {
@@ -1753,7 +1767,8 @@ function render() {
   }
   pending = false;
   if (filters.epic && !epicOf(Number(filters.epic))) filters.epic = "";
-  const route = location.hash.replace(/^#\/?/, "");
+  const route = currentRoute();
+  leaveDetail(route);
   const epic = route.match(/^epic\/(\d+)$/);
   const views = { sprint: sprintView, backlog: backlogView, settings: settingsView };
   const content = epic ? epicView(Number(epic[1])) : (views[route] || homeView)();
