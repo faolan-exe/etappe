@@ -56,15 +56,62 @@ def test_schluessel_in_der_leiste_oeffnet_die_ansicht(api, open_page, keyboard):
     assert page.evaluate("location.hash") == f"#/epic/{epic}"
 
 
-def test_angefangenes_in_der_leiste_kommt_mit(api, open_page):
-    story = api.new_story()
+def open_aside(api, open_page, **fields):
+    story = api.new_story(**fields)
     page = open_page(f"epic/{api.story(story)['epic_id']}")
     page.locator("#main .issue .title").click()
-    page.locator("#aside").get_by_label("Beschreibung").fill(TEXT)
-    page.locator("#aside h2.key a").click()
+    return story, page, page.locator("#aside")
+
+
+def test_angefangenes_steht_schon_da_waehrend_es_noch_speichert(api, open_page):
+    story, page, aside = open_aside(api, open_page)
+    waiting = []
+    page.route("**/api/stories/*", waiting.append)
+    aside.get_by_label("Beschreibung").fill(TEXT)
+    aside.locator("h2.key a").click()
+    expect(page.locator("#main h1")).to_have_text(f"ET-{story}")
     expect(notes_of(page)).to_have_value(TEXT)
+    assert (len(waiting), api.story(story)["notes"]) == (1, "")
+    waiting[0].continue_()
     saved(page)
+    expect(notes_of(page)).to_have_value(TEXT)
+    expect(page.locator(".unsaved:visible")).to_have_count(0)
     assert api.story(story)["notes"] == TEXT
+
+
+def test_angefangenes_steht_auch_da_wenn_das_speichern_scheitert(api, open_page):
+    story, page, aside = open_aside(api, open_page)
+    page.route("**/api/stories/*", lambda route: route.abort())
+    aside.get_by_label("Beschreibung").fill(TEXT)
+    aside.locator("h2.key a").click()
+    expect(page.locator("#main h1")).to_have_text(f"ET-{story}")
+    expect(view(page).locator(".unsaved")).to_contain_text("Beschreibung nicht gespeichert")
+    expect(notes_of(page)).to_have_value(TEXT)
+    page.unroute("**/api/stories/*")
+    view(page).get_by_role("button", name="Erneut versuchen").click()
+    expect(page.locator(".unsaved:visible")).to_have_count(0)
+    assert api.story(story)["notes"] == TEXT
+
+
+def test_ungueltige_punkte_in_der_leiste_werden_beim_wechsel_gemeldet(api, open_page):
+    story, page, aside = open_aside(api, open_page, points=5)
+    aside.get_by_label("Story Points").fill("150")
+    aside.locator("h2.key a").click()
+    expect(page.locator("#main h1")).to_have_text(f"ET-{story}")
+    expect(page.locator("#toast")).to_contain_text("Story Points nicht gespeichert. Nur ganze Zahlen von 0 bis 100.")
+    expect(view(page).get_by_label("Story Points")).to_have_value("5")
+    assert api.story(story)["points"] == 5
+
+
+def test_ungueltige_punkte_werden_bei_zurueck_gemeldet(api, open_page):
+    story = api.new_story(points=5)
+    page = open_page("backlog")
+    page.evaluate(f"location.hash = '#/story/{story}'")
+    view(page).get_by_label("Story Points").fill("150")
+    page.go_back()
+    expect(page.locator("#main h1")).to_have_text("Backlog")
+    expect(page.locator("#toast")).to_contain_text("Story Points nicht gespeichert")
+    assert api.story(story)["points"] == 5
 
 
 def test_dieselbe_story_oeffnet_sich_nicht_doppelt(api, open_page):

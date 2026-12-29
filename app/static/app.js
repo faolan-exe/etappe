@@ -940,19 +940,14 @@ function epicView(id) {
     }, input, h("button", { class: "btn primary", "aria-label": "Story hinzufügen" }, icon("plus"))));
 }
 
-// Angefangene Zahlen und Daten zählen erst mit dem Verlassen des Feldes
-function leaveStory(view) {
-  if (view.node.contains(document.activeElement)) document.activeElement.blur();
-  view.flush();
-}
-
 // Hält page passend zur Adresse. Solange sie dieselbe Story nennt, bleibt der Knoten stehen wie in der Leiste.
 function turnPage(id) {
   if ((page?.id ?? null) === id) return;
-  const left = [page, id !== null && detail].filter(Boolean);
+  const left = page;
   page = null;
-  if (id !== null) detail = null;
-  left.forEach(leaveStory);
+  // Wie in leaveDetail: Zahl und Datum zählen erst mit dem Verlassen des Feldes
+  if (left?.node.contains(document.activeElement)) document.activeElement.blur();
+  left?.flush();
   if (!page && storyOf(id)) page = { id, ...storyDetail(id, () => {}) };
 }
 
@@ -1420,7 +1415,7 @@ function openStory(id) {
   }
   if (detail?.id === id) return;
   closeDetail();
-  detail = { id, ...storyDetail(id, closeDetail) };
+  detail = { id, route: currentRoute(), ...storyDetail(id, closeDetail) };
   render();
   document.getElementById("aside").scrollTop = 0;
 }
@@ -1432,6 +1427,18 @@ function closeDetail() {
   flush();
   render();
   recoverFocus(document.getElementById("main"));
+}
+
+// Eine Story in der Leiste gehört zu der Ansicht, in der sie geöffnet wurde. Läuft in render(), zeichnet also nicht selbst.
+function leaveDetail(route) {
+  if (!detail || detail.route === route) return;
+  const { flush } = detail;
+  const aside = document.getElementById("aside");
+  detail = null;
+  // Bei Browser-Zurück steht der Cursor noch im Feld. Erst das Verlassen prüft und speichert Zahl und Datum.
+  if (aside.contains(document.activeElement)) document.activeElement.blur();
+  flush();
+  aside.scrollTop = 0;
 }
 
 // Hinter die letzte der früheren Vorgängerinnen, die es noch gibt. Scheitert es, bleibt der Text als Hinweis stehen.
@@ -1779,8 +1786,10 @@ function togglePanel() {
   setPref("panel", !prefs.panel);
 }
 
-// Hauptteil und Navigation entstehen bei jeder Änderung neu. Eine offene Story bleibt stehen, rechts
-// wie in ihrer eigenen Ansicht, damit Eingaben darin nicht verloren gehen.
+const currentRoute = () => location.hash.replace(/^#\/?/, "");
+
+// Hauptteil und Navigation entstehen bei jeder Änderung neu. Eine offene Story bleibt stehen, bis die Ansicht wechselt,
+// rechts wie in ihrer eigenen Ansicht. So gehen Eingaben darin nicht verloren.
 function render() {
   if (!state) return;
   if (dragging || pressed) {
@@ -1789,7 +1798,8 @@ function render() {
   }
   pending = false;
   if (filters.epic && !epicOf(Number(filters.epic))) filters.epic = "";
-  const route = location.hash.replace(/^#\/?/, "");
+  const route = currentRoute();
+  leaveDetail(route);
   const epic = route.match(/^epic\/(\d+)$/);
   const story = route.match(/^story\/(\d+)$/);
   turnPage(story && Number(story[1]));
