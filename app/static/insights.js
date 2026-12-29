@@ -110,7 +110,7 @@ function historyBox() {
   const past = closedSprints();
   if (!past.length) return null;
   return box("Frühere Sprints", h("ul", { class: "shares" }, past.slice(0, 8).map((sprint) =>
-    shareRow([sprint.name, h("span", { class: "muted small" }, ` ${shortDate(sprint.start_date)} bis ${shortDate(sprint.end_date)}`)],
+    shareRow([sprint.name, h("span", { class: "muted small" }, ` ${spanDates(sprint).join(" bis ")}`)],
       sprint.done_count, sprint.total_count, { title: sprint.goal || null }))),
   past.length > 8 && h("details", null, h("summary", { class: "small" }, `${past.length - 8} ältere`),
     h("ul", { class: "shares" }, past.slice(8).map((sprint) => shareRow(sprint.name, sprint.done_count, sprint.total_count)))));
@@ -153,6 +153,7 @@ function burndownBox(sprint, stories) {
   const points = burndownPoints(sprint, stories);
   const days = Math.round((parseDate(sprint.end_date) - parseDate(sprint.start_date)) / 86400000) + 1;
   const total = stories.length;
+  const [from, to] = spanDates(sprint);
   const area = { left: 24, right: 308, top: 12, bottom: 118 };
   const x = (index) => area.left + (index / days) * (area.right - area.left);
   const y = (value) => area.bottom - (value / total) * (area.bottom - area.top);
@@ -173,7 +174,7 @@ function burndownBox(sprint, stories) {
   const ticks = [...new Set([0, Math.round(total / 2), total])];
   const chart = svg("svg", { viewBox: "0 0 316 138", class: "burndown", role: "img", "aria-label": `Burndown: ${points[last].left} von ${total} Stories offen, ${timing(sprint)}` },
     ...ticks.flatMap((tick) => [svg("line", { class: "grid-line", x1: area.left, x2: area.right, y1: y(tick), y2: y(tick) }), text(area.left - 6, y(tick) + 4, "end", String(tick))]),
-    text(area.left, 134, "start", shortDate(sprint.start_date)), text(area.right, 134, "end", shortDate(sprint.end_date)),
+    text(area.left, 134, "start", from), text(area.right, 134, "end", to),
     svg("line", { class: "ideal", x1: x(0), y1: y(total), x2: x(days), y2: y(0) }),
     cross, svg("polyline", { class: "series", points: points.map((point, index) => `${x(index)},${y(point.left)}`).join(" ") }), dot);
   chart.addEventListener("pointermove", (event) => {

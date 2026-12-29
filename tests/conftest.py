@@ -88,6 +88,19 @@ def iso(days):
     return (date.today() + timedelta(days)).isoformat()
 
 
+def type_date(page, digits):
+    """Tippt TTMMJJ oder TTMMJJJJ in das Datumsfeld unter dem Fokus. Ob es mit Tag oder Monat beginnt, hängt von der
+    Sprache des Browsers ab und wird deshalb an einem Feld daneben probiert."""
+    probe = page.context.new_page()
+    probe.set_content('<input type="date" value="2000-01-01">')
+    probe.focus("input")
+    probe.keyboard.press("ArrowUp")
+    month_first = probe.input_value("input") == "2000-02-01"
+    probe.close()
+    day, month, year = digits[:2], digits[2:4], digits[4:]
+    page.keyboard.type((month + day if month_first else day + month) + year, delay=30)
+
+
 @pytest.fixture(scope="session")
 def server():
     http = make_server("127.0.0.1", 0, main.app, threaded=True)

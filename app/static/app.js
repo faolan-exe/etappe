@@ -48,6 +48,7 @@ let detail = null;
 let addingTo = null;
 let lastEpic = null;
 const openGroups = new Map();
+const openWhileFiltering = new Map();
 const NO_FILTER = { text: "", epic: "", priority: "", overdue: false };
 const filters = { ...NO_FILTER };
 const prefs = { panel: true, lanes: false, ...readPrefs() };
@@ -135,10 +136,10 @@ function icon(name) {
   return svg;
 }
 
-function toast(message, undo) {
+function toast(message, action, label = "Rückgängig") {
   toastBox.replaceChildren(h("span", null, message));
-  if (undo) {
-    toastBox.append(h("button", { type: "button", onclick: () => { hideToast(); undo(); } }, "Rückgängig"));
+  if (action) {
+    toastBox.append(h("button", { type: "button", onclick: () => { hideToast(); action(); } }, label));
   }
   hostToast();
   // Als Popover liegt die Meldung auch über offenen Dialogen
@@ -146,21 +147,24 @@ function toast(message, undo) {
   toastBox.showPopover();
   dodge();
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(hideToast, undo ? 7000 : 3200);
+  toastTimer = setTimeout(hideToast, action ? 7000 : 3200);
   // Erst leeren und später füllen, sonst sagen Screenreader eine gleiche oder gerade umgezogene Meldung nicht an
   said.textContent = "";
   clearTimeout(sayTimer);
-  sayTimer = setTimeout(() => { said.textContent = undo ? `${message}. Rückgängig möglich.` : message; }, 100);
+  sayTimer = setTimeout(() => { said.textContent = action ? `${message}. ${label} möglich.` : message; }, 100);
 }
 
 function hideToast() {
+  const inside = toastBox.contains(document.activeElement);
+  if (inside) document.activeElement.blur();
   toastBox.hidePopover();
+  if (inside) recoverFocus(lastArea);
 }
 
 // Ein modaler Dialog sperrt alles außerhalb. Die Meldung zieht deshalb in den obersten um, ganz nach vorn,
 // damit sie per Tastatur schnell erreichbar ist.
 function hostToast() {
-  const host = [...document.querySelectorAll("dialog[open]")].at(-1) || document.body;
+  const host = topDialog() || document.body;
   if (notice.parentNode === host) return;
   const shown = toastBox.matches(":popover-open");
   said.textContent = "";
@@ -184,6 +188,85 @@ function dodge() {
   }
   if (top > 0) toastBox.style.marginBottom = `${box.top - top}px`;
 }
+
+// Fokus: Neuzeichnen und Schließen nehmen das Element weg, auf dem er steht. Wer mit der Tastatur arbeitet, macht
+// danach am selben Eintrag weiter oder beim nächsten Nachbarn. trail merkt sich je Bereich das zuletzt benutzte
+// Element und was vor dem Neuzeichnen darum herum stand.
+const trail = new Map();
+let lastArea = null;
+let byKeyboard = true;
+const FOCUSABLE = "a[href], button, input, select, textarea, summary";
+const areaOf = (node) => (toastBox.contains(node) ? null : node.closest("dialog, #aside, #main, #nav"));
+const topDialog = () => [...document.querySelectorAll("dialog[open]")].at(-1);
+const usable = (node) => node.isConnected && node.getClientRects().length > 0;
+
+function itemOf(node) {
+  const item = node.closest("[data-id]");
+  return item && [item.tagName, ["card", "issue", "col"].find((name) => item.classList.contains(name)), item.dataset.id].join();
+}
+
+const kindOf = (node) => [node.tagName, node.type, ...[...node.classList].filter((name) => !["todo", "doing", "done", "current"].includes(name))].join();
+const nameOf = (node) => node.getAttribute("aria-label") || node.getAttribute("href") || (node.querySelector("b") || node).textContent;
+
+// Dasselbe Element nach dem Neuzeichnen: über die id, sonst an gleicher Stelle im selben Eintrag, sonst über den Namen
+function twin(node, area) {
+  if (usable(node)) return node;
+  const same = node.id && document.getElementById(node.id);
+  if (same && area.contains(same)) return same;
+  const item = itemOf(node);
+  const kind = kindOf(node);
+  return [...area.querySelectorAll(FOCUSABLE)].find((other) => kindOf(other) === kind && itemOf(other) === item
+    && (item || nameOf(other) === nameOf(node)) && usable(other));
+}
+
+// Zuerst im selben Eintrag, dann dahinter, dann davor. Beim Nachbarn nie auf einem Knopf, der gleich etwas ändert:
+// Ein zweites Enter soll nicht auch noch ihn löschen oder verschieben.
+function neighbour({ node, around }, area) {
+  const at = around.indexOf(node);
+  const item = itemOf(node);
+  const before = around.slice(0, Math.max(at, 0)).reverse();
+  const order = [...before, ...around.slice(at + 1)].filter((other) => item && itemOf(other) === item);
+  const calm = [...around.slice(at + 1), ...before].filter((other) => !other.matches(".mini, .check, .danger"));
+  for (const other of [...order, ...calm]) {
+    const found = twin(other, area);
+    if (found) return found;
+  }
+  return null;
+}
+
+function rememberFocus() {
+  trail.forEach((mark, area) => {
+    const node = area.isConnected && twin(mark.node, area);
+    if (node) trail.set(area, { node, around: [...area.querySelectorAll(FOCUSABLE)] });
+    else if (!area.isConnected) trail.delete(area);
+  });
+}
+
+function recoverFocus(area) {
+  if (!byKeyboard || document.activeElement !== document.body) return;
+  const dialog = topDialog();
+  for (const place of dialog ? [dialog] : [area, document.getElementById("main")]) {
+    const mark = place?.isConnected && trail.get(place);
+    const node = mark && (twin(mark.node, place) || neighbour(mark, place));
+    if (node) {
+      node.focus();
+      return;
+    }
+  }
+}
+
+document.addEventListener("focusin", (event) => {
+  const area = areaOf(event.target);
+  if (!area) return;
+  lastArea = area;
+  trail.set(area, { node: event.target, around: [] });
+});
+document.addEventListener("pointerdown", () => { byKeyboard = false; }, true);
+document.addEventListener("keydown", (event) => {
+  byKeyboard = true;
+  // Der Fokus bleibt auf dem Knopf, eine gehaltene Taste würde ihn also immer wieder auslösen
+  if (event.repeat && event.key === "Enter" && event.target.closest?.("button, a, summary")) event.preventDefault();
+}, true);
 
 async function api(method, path, data) {
   const started = session;
@@ -221,6 +304,7 @@ function resume() {
     dialog.showModal();
     hostToast();
   }
+  tieHistory();
   drafts.forEach((draft) => saveDraft(draft));
 }
 
@@ -232,6 +316,7 @@ function forget() {
   refreshSheets.clear();
   Object.assign(filters, NO_FILTER);
   document.querySelectorAll("dialog").forEach((dialog) => dialog.remove());
+  tieHistory();
 }
 
 function adopt(result) {
@@ -362,14 +447,16 @@ function quickInput(key, place, props) {
 }
 
 // Nach einem Fehler steht der Text wieder im Feld. Ist dort schon der nächste, bleibt er als eigener Hinweis stehen.
-function create(key, place, path, data) {
+async function create(key, place, path, data) {
   const own = drafts;
   own.delete(key);
-  return send("POST", path, data, (error) => {
+  const result = await send("POST", path, data, (error) => {
     if (!error) return;
     const spot = own.has(key) ? Symbol(key) : key;
     own.set(spot, { key: spot, ...place, value: data.title, path, data, problem: error.message });
   });
+  if (result && path === "stories") tellIfFiltered(result.id);
+  return result;
 }
 
 function draftNote(draft, gone) {
@@ -426,7 +513,14 @@ function isoDate(offset = 0, from = new Date()) {
 }
 
 const parseDate = (value) => new Date(`${value}T00:00:00`);
-const shortDate = (value) => parseDate(value).toLocaleDateString("de-DE", { day: "numeric", month: "short" });
+const yearOf = (value) => value.slice(0, 4);
+const dateText = (value, year) => parseDate(value).toLocaleDateString("de-DE", { day: "numeric", month: "short", ...(year && { year: "numeric" }) });
+const shortDate = (value) => dateText(value, yearOf(value) !== yearOf(isoDate()));
+// Beide Enden eines Zeitraums: das Jahr zweimal, wenn es dazwischen wechselt, sonst höchstens am Ende
+const spanDates = ({ start_date: start, end_date: end }) => [dateText(start, yearOf(start) !== yearOf(end)),
+  yearOf(start) === yearOf(end) ? shortDate(end) : dateText(end, true)];
+// Zeitstempel des Servers sind UTC
+const localDay = (stamp) => isoDate(0, new Date(`${stamp.replace(" ", "T")}Z`));
 const daysUntil = (value) => Math.round((parseDate(value) - parseDate(isoDate())) / 86400000);
 
 function timing(sprint) {
@@ -472,6 +566,20 @@ function matches(story) {
 }
 
 const filtering = () => Boolean(filters.text.trim() || filters.epic || filters.priority || filters.overdue);
+
+function filterNote() {
+  return h("div", { class: "note row" }, "Keine Story passt zum Filter.",
+    h("button", { class: "btn", type: "button", onclick: resetFilters }, "Filter zurücksetzen"));
+}
+
+// Meldet eine neue Story, die in dieser Ansicht stünde, wenn der Filter sie nicht ausblenden würde
+function tellIfFiltered(id) {
+  const story = state && storyOf(id);
+  if (!story || matches(story)) return false;
+  const listed = { "#/sprint": inActiveSprint(story), "#/backlog": inActiveSprint(story) || story.status !== "done" }[location.hash];
+  if (listed) toast(`${storyKey(story)} angelegt, aber vom Filter ausgeblendet`, resetFilters, "Filter zurücksetzen");
+  return Boolean(listed);
+}
 
 // Wo eine Story gerade liegt, mit den Nachbarn in Sprint, Spalte und Epic
 function placeOf(story) {
@@ -531,6 +639,44 @@ function selectBox(options, selected, props) {
   const select = h("select", props, options.map(([value, label]) => h("option", { value }, label)));
   select.value = String(selected);
   return select;
+}
+
+// Beim Tippen meldet das Feld lauter Zwischenstände, etwa das Jahr 0002. Getipptes gilt deshalb erst mit Enter oder
+// beim Verlassen. Eine Auswahl im Kalender und das Leeren gelten sofort.
+function dateInput(value, take, props) {
+  let typing = false;
+  const input = h("input", { ...props, type: "date", min: "2000-01-01", max: "2100-12-31", value });
+  const settle = () => {
+    typing = input.unsettled = false;
+    // Zweistellig getippt heißt 20xx
+    if (/^00\d\d-/.test(input.value)) input.value = `20${input.value.slice(2)}`;
+    take?.();
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && input.unsettled) settle();
+    typing = !(event.altKey || ["Enter", " ", "F4"].includes(event.key)); // die übrigen öffnen den Kalender
+  });
+  input.addEventListener("pointerdown", () => { typing = false; });
+  input.addEventListener("change", () => {
+    if (typing) input.unsettled = true;
+    else settle();
+  });
+  // Das letzte geleerte Teilfeld löst kein change mehr aus
+  input.addEventListener("keyup", () => { if (input.unsettled && !input.value && !input.validity.badInput) settle(); });
+  input.addEventListener("blur", () => { if (input.unsettled || input.validity.badInput) settle(); });
+  return input;
+}
+
+// Fehler am Feld: Die Eingabe bleibt stehen, bis sie stimmt, und ist solange als falsch markiert
+const faultNote = (id) => h("p", { class: "error small", id, role: "alert", hidden: true });
+
+function setFault(input, note, text) {
+  note.textContent = text;
+  note.hidden = !text;
+  for (const [name, value] of [["aria-invalid", "true"], ["aria-describedby", note.id]]) {
+    if (text) input.setAttribute(name, value);
+    else input.removeAttribute(name);
+  }
 }
 
 function statusSelect(story, place) {
@@ -709,6 +855,7 @@ function filterBar(shown, total) {
 function resetFilters() {
   Object.assign(filters, NO_FILTER);
   render();
+  if (byKeyboard) document.getElementById("filter-text")?.focus();
 }
 
 function homeView() {
@@ -760,7 +907,8 @@ function epicStatusSelect(epic) {
 function epicView(id) {
   const epic = epicOf(id);
   if (!epic) {
-    location.replace("#/");
+    // Gerade in einem Dialog gelöscht: Erst muss dessen Eintrag im Verlauf weg, siehe popstate
+    if (!guarded()) location.replace("#/");
     return [];
   }
   const stories = storiesOf(id);
@@ -831,6 +979,7 @@ function quickAdd(column) {
   const close = () => {
     addingTo = null;
     render();
+    if (byKeyboard) document.querySelector(`.col[data-id="${column.id}"] .quick-open`)?.focus();
   };
   return h("form", {
     class: "quick-add",
@@ -893,16 +1042,16 @@ function sprintView() {
   const stories = sprintStories(sprint);
   return [
     h("div", { class: "head" }, h("div", null, h("h1", null, sprint.name),
-      h("p", { class: "muted" }, `${shortDate(sprint.start_date)} bis ${shortDate(sprint.end_date)}, ${timing(sprint)}`),
+      h("p", { class: "muted" }, `${spanDates(sprint).join(" bis ")}, ${timing(sprint)}`),
       sprint.goal && h("p", { class: "goal" }, sprint.goal)),
     h("button", { class: "icon", type: "button", title: "Sprint bearbeiten", "aria-label": "Sprint bearbeiten", onclick: () => sprintSheet(sprint) }, icon("edit")),
-    stories.length
-      ? h("button", { class: "btn", type: "button", onclick: () => closeSheet(sprint) }, "Sprint abschließen")
-      : h("a", { class: "btn primary", href: "#/backlog" }, "Stories aussuchen")),
+    !stories.length && h("a", { class: "btn primary", href: "#/backlog" }, "Stories aussuchen"),
+    h("button", { class: "btn", type: "button", onclick: () => closeSheet(sprint) }, "Sprint abschließen")),
     h("div", { class: "toolbar" }, filterBar(stories.filter(matches).length, stories.length),
       h("div", { class: "row" },
         h("button", { class: "chip", type: "button", id: "lanes", "aria-pressed": String(prefs.lanes), onclick: () => setPref("lanes", !prefs.lanes) }, "Nach Epic gruppieren"),
         h("button", { class: "chip", type: "button", onclick: () => columnSheet() }, icon("plus"), "Spalte"))),
+    stories.length > 0 && !stories.some(matches) && filterNote(),
     boardView(stories),
   ];
 }
@@ -911,28 +1060,38 @@ function backlogView() {
   const open = state.stories.filter((story) => !inActiveSprint(story) && story.status !== "done");
   const sprint = activeSprint();
   const planned = sprint ? sprintStories(sprint) : [];
-  const groups = ["focus", "backlog", "paused"].flatMap((status) => state.epics.filter((epic) => epic.status === status));
-  const group = (key, props, isOpen, head, list) => h("details", {
-    class: "group", ...props, open: openGroups.has(key) ? openGroups.get(key) : isOpen,
-    ontoggle: (event) => openGroups.set(key, event.currentTarget.open),
-  }, h("summary", null, head), list);
+  const shownPlanned = planned.filter(matches);
+  const groups = ["focus", "backlog", "paused", "done"].flatMap((status) => state.epics.filter((epic) => epic.status === status));
+  // Ein Filter klappt alles auf, sonst blieben Treffer verborgen. Danach gilt wieder, was vorher auf und zu war.
+  if (!filtering()) openWhileFiltering.clear();
+  const memory = filtering() ? openWhileFiltering : openGroups;
+  const group = (key, props, isOpen, head, list) => {
+    const start = memory.get(key) ?? (isOpen || filtering());
+    return h("details", {
+      class: "group", ...props, open: start,
+      ontoggle: (event) => { if (event.currentTarget.open !== start || memory.has(key)) memory.set(key, event.currentTarget.open); },
+    }, h("summary", null, head), list);
+  };
   return h("div", null,
     h("div", { class: "head" }, h("div", null, h("h1", null, "Backlog"),
       h("p", { class: "muted" }, `${plural(open.length, "offene Story", "offene Stories")} außerhalb des Sprints`))),
     h("div", { class: "toolbar" }, filterBar([...planned, ...open].filter(matches).length, planned.length + open.length)),
+    planned.length + open.length > 0 && ![...planned, ...open].some(matches) && filterNote(),
     sprint ? group("sprint", {}, true,
-      [h("b", null, sprint.name), h("span", { class: "muted small" }, timing(sprint)), categoryCounts(planned)],
-      sortable(h("ul", { class: "list drop", "data-empty": "Stories hierher ziehen" }, planned.filter(matches).map((story) => storyRow(story, { epic: true }))),
+      [h("b", null, sprint.name), h("span", { class: "muted small" }, timing(sprint)), categoryCounts(shownPlanned)],
+      sortable(h("ul", { class: "list drop", "data-empty": planned.length ? "Hier passt nichts zum Filter" : "Stories hierher ziehen" }, shownPlanned.map((story) => storyRow(story, { epic: true }))),
         { kind: "board", ids: idsOf(planned), set: { in_sprint: true } }, { group: storyGroup }))
       : h("p", { class: "note" }, "Es läuft kein Sprint. ", h("a", { href: "#/sprint" }, "Sprint planen")),
     groups.map((epic) => {
       const items = open.filter((story) => story.epic_id === epic.id);
       const shown = items.filter(matches);
-      if (!shown.length && (filtering() || !planned.some((story) => story.epic_id === epic.id))) return null;
+      // Ein fertiges Epic steht hier nur, solange es noch offene Arbeit hat
+      const inSprint = planned.some((story) => story.epic_id === epic.id && (epic.status !== "done" || story.status !== "done"));
+      if (!shown.length && (filtering() || !inSprint)) return null;
       return group(epic.id, { "data-color": epic.color }, epic.status !== "paused",
         [h("b", { class: "dot" }, epic.title),
           epic.status !== "backlog" && h("span", { class: "muted small" }, Object.fromEntries(EPIC_STATUS)[epic.status]),
-          h("span", { class: "count num" }, String(items.length))],
+          h("span", { class: "count num" }, filtering() ? `${shown.length} von ${items.length}` : String(items.length))],
         sortable(h("ul", { class: "list drop", "data-epic": epic.id, "data-empty": "Alles im Sprint" }, shown.map((story) => storyRow(story))),
           { kind: "stories", ids: idsOf(storiesOf(epic.id)), set: { in_sprint: false } }, { group: storyGroup }));
     }),
@@ -943,18 +1102,25 @@ function backlogView() {
 function settingsView() {
   const current = h("input", { type: "password", autocomplete: "current-password", required: true });
   const fresh = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: "12", maxlength: "256" });
+  const show = h("button", { class: "btn", type: "button", "aria-label": "Passwort anzeigen", "aria-pressed": "false", onclick: () => reveal(fresh.type === "password") }, "Anzeigen");
+  const reveal = (visible) => {
+    fresh.type = visible ? "text" : "password";
+    show.setAttribute("aria-pressed", String(visible));
+  };
   return h("div", { class: "narrow" },
     h("div", { class: "head" }, h("div", null, h("h1", null, "Einstellungen"), h("p", { class: "muted" }, `Angemeldet als ${state.user}`))),
     h("section", { class: "form" }, h("h2", null, "Daten"),
       h("p", { class: "muted" }, "Alle Epics, Stories, Unteraufgaben und Sprints als JSON-Datei."),
       h("div", null, h("a", { class: "btn linkbtn", href: "/api/export", download: true }, "Daten exportieren"))),
     h("section", { class: "form" }, h("h2", null, "Board-Spalten"),
-      h("ul", { class: "history" }, state.columns.map((column) => h("li", null,
+      h("ul", { class: "history" }, state.columns.map((column) => h("li", { "data-id": column.id },
         h("div", null, column.name, h("div", { class: "muted small" },
           `${Object.fromEntries(CATEGORIES)[column.category]}${column.wip_limit === null ? "" : `, Limit ${column.wip_limit}`}`)),
         h("button", { class: "mini", type: "button", "aria-label": `Spalte ${column.name} bearbeiten`, onclick: () => columnSheet(column) }, icon("edit"))))),
       h("div", null, h("button", { class: "btn", type: "button", onclick: () => columnSheet() }, icon("plus"), "Spalte"))),
     h("section", null, lockingForm(async () => {
+      // Verdeckt absenden, sonst merkt sich der Browser das Passwort als gewöhnliche Texteingabe
+      reveal(false);
       try {
         await api("POST", "password", { current: current.value, new: fresh.value });
         current.value = fresh.value = "";
@@ -965,7 +1131,7 @@ function settingsView() {
     }, h("h2", null, "Passwort ändern"),
     h("input", { type: "text", autocomplete: "username", value: state.user, hidden: true }),
     h("label", null, "Aktuelles Passwort", current),
-    h("label", null, "Neues Passwort, mindestens 12 Zeichen", fresh),
+    h("div", { class: "reveal" }, h("label", null, "Neues Passwort, mindestens 12 Zeichen", fresh), show),
     h("div", null, h("button", { class: "btn" }, "Passwort ändern")))),
     h("button", {
       class: "btn danger", type: "button",
@@ -998,6 +1164,50 @@ function segment(options, selected, onpick) {
   return node;
 }
 
+// Browser-Zurück schließt zuerst den offenen Dialog. Solange einer offen ist, liegt dafür ein eigener Eintrag im
+// Verlauf, egal wie viele übereinander stehen. moving: Der laufende Wechsel im Verlauf kommt von uns.
+let moving = false;
+let guardedHash = "";
+let visitNext = null;
+const guarded = () => Boolean(history.state?.dialog);
+
+// Gleicht den Verlauf an: ein Eintrag, wenn ein Dialog offen ist, sonst keiner. So verschluckt kein toter Eintrag ein Zurück.
+function tieHistory() {
+  if (moving) return;
+  if (topDialog() && !guarded()) {
+    guardedHash = location.hash;
+    history.pushState({ dialog: true }, "");
+  } else if (!topDialog() && guarded()) {
+    moving = true;
+    history.back();
+  }
+}
+
+// Wechselt die Ansicht. Aus einem Dialog heraus ersetzt sie dessen Eintrag.
+function visit(hash) {
+  if (moving) visitNext = hash;
+  else if (guarded()) location.replace(hash);
+  else location.hash = hash;
+}
+
+window.addEventListener("popstate", () => {
+  if (!moving && topDialog() && !guarded()) {
+    moving = true;
+    dismiss(topDialog());
+    // Noch einer offen, etwa die Rückfrage: wieder vor auf den Eintrag des Dialogs
+    if (topDialog() && location.hash === guardedHash) {
+      history.forward();
+      return;
+    }
+  }
+  moving = false;
+  tieHistory();
+  if (state && !document.querySelector("#main h1")) render();
+  if (visitNext === null || moving) return;
+  visit(visitNext);
+  visitNext = null;
+});
+
 const inputsOf = (dialog) => JSON.stringify([...dialog.querySelectorAll("input, select, textarea, [aria-pressed]")]
   .map((node) => (node.type === "checkbox" ? node.checked : node.getAttribute("aria-pressed") ?? node.value)));
 
@@ -1007,6 +1217,8 @@ function sheet(title, content, { onclose, ask = true } = {}) {
     h("div", { class: "top" }, h("h2", null, title),
       h("button", { class: "icon", type: "button", "aria-label": "Schließen", onclick: () => dismiss(dialog) }, icon("close"))),
     content);
+  const opener = document.activeElement;
+  const area = lastArea;
   const beside = (event) => {
     const box = dialog.getBoundingClientRect();
     return event.target === dialog
@@ -1037,10 +1249,13 @@ function sheet(title, content, { onclose, ask = true } = {}) {
     hostToast();
     dialog.remove();
     if (onclose) onclose();
+    tieHistory();
+    if (opener !== document.body) recoverFocus(area);
   });
   document.body.append(dialog);
   dialog.showModal();
   hostToast();
+  tieHistory();
   return dialog;
 }
 
@@ -1080,7 +1295,7 @@ function epicSheet(epic) {
     const result = await send(epic ? "PATCH" : "POST", epic ? `epics/${epic.id}` : "epics", data);
     if (!result) return;
     dialog.close();
-    if (!epic) location.hash = `#/epic/${result.id}`;
+    if (!epic) visit(`#/epic/${result.id}`);
   },
   h("label", null, "Titel", title),
   h("label", null, "Beschreibung", description),
@@ -1121,7 +1336,7 @@ function captureSheet() {
   const epic = epicSelect(route ? Number(route[1]) : Number(filters.epic) || lastEpic);
   const priority = selectBox(PRIORITIES, 3);
   const points = h("input", { type: "number", min: "0", max: "100", inputmode: "numeric" });
-  const due = h("input", { type: "date" });
+  const due = dateInput();
   const notes = h("textarea", { maxlength: "10000" });
   const inSprint = h("input", { type: "checkbox" });
   inSprint.checked = location.hash === "#/sprint";
@@ -1134,7 +1349,7 @@ function captureSheet() {
     };
     const result = await send("POST", "stories", data);
     if (!result) return null;
-    toast(`ET-${result.id} angelegt`);
+    if (!tellIfFiltered(result.id)) toast(`ET-${result.id} angelegt`);
     if (!more.checked) {
       dialog.close();
       return null;
@@ -1181,6 +1396,7 @@ function closeDetail() {
   detail = null;
   flush();
   render();
+  recoverFocus(document.getElementById("main"));
 }
 
 // Hinter die letzte der früheren Vorgängerinnen, die es noch gibt. Scheitert es, bleibt der Text als Hinweis stehen.
@@ -1192,11 +1408,19 @@ async function restoreSub(storyId, title, done, earlier) {
   create(Symbol(title), { story: storyId }, "subtasks", { story_id: storyId, title, done, after });
 }
 
+// Wie replaceChildren, aber an der Stelle at bleibt node im Dokument und behält so Fokus und Cursor
+function replaceAround(node, nodes, at) {
+  [...node.parentNode.children].forEach((other) => { if (other !== node) other.remove(); });
+  node.before(...nodes.slice(0, at));
+  node.after(...nodes.slice(at + 1));
+}
+
 // Liefert die Ansicht, flush zum Speichern offener Eingaben und refresh zum Nachziehen von Änderungen
 function storyDetail(id, close) {
   const story = storyOf(id);
   let deleted = false;
-  const save = (data) => send("PATCH", `stories/${id}`, data);
+  let failed = null;
+  const save = (data, input) => send("PATCH", `stories/${id}`, data, (error) => { if (error) failed = input; });
   const title = h("textarea", { class: "big", rows: "1", value: story.title, maxlength: "300", "aria-label": "Titel" });
   title.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
@@ -1205,10 +1429,18 @@ function storyDetail(id, close) {
   });
   const notes = h("textarea", { value: story.notes, maxlength: "10000", placeholder: "Beschreibung hinzufügen" });
   const flush = () => { if (!deleted) saveDrafts(id); };
-  for (const [input, field] of [[title, "title"], [notes, "notes"]]) {
-    input.addEventListener("input", () => keepDraft("stories", id, field, id, input.value));
-    input.addEventListener("change", flush);
-  }
+  // Ein leerer Titel wird nie gespeichert, der letzte gültige kommt zurück
+  const flushTitle = (input, table, item) => {
+    const empty = !input.value.trim();
+    flush();
+    if (!empty || !state) return;
+    input.value = drafts.get(`${table}/${item}/title`)?.value ?? state[table].find((saved) => saved.id === item)?.title ?? "";
+    if (input.value.trim()) toast("Der Titel darf nicht leer sein. Der alte steht wieder da.");
+  };
+  title.addEventListener("input", () => keepDraft("stories", id, "title", id, title.value));
+  title.addEventListener("change", () => flushTitle(title, "stories", id));
+  notes.addEventListener("input", () => keepDraft("stories", id, "notes", id, notes.value));
+  notes.addEventListener("change", flush);
   const unsaved = h("div", { class: "form" });
   const drawUnsaved = () => {
     const focused = unsaved.contains(document.activeElement);
@@ -1220,14 +1452,23 @@ function storyDetail(id, close) {
   };
   const status = h("div");
   const epic = epicSelect(story.epic_id);
-  epic.addEventListener("change", () => save({ epic_id: Number(epic.value) }));
-  const priority = selectBox(PRIORITIES, story.priority, { onchange: () => save({ priority: Number(priority.value) }) });
+  epic.addEventListener("change", () => save({ epic_id: Number(epic.value) }, epic));
+  const priority = selectBox(PRIORITIES, story.priority, { onchange: () => save({ priority: Number(priority.value) }, priority) });
   const points = h("input", { type: "number", min: "0", max: "100", inputmode: "numeric", placeholder: "Keine" });
+  const pointsFault = faultNote(`fault-points-${id}`);
+  const checkPoints = () => setFault(points, pointsFault, points.validity.valid ? "" : "Nur ganze Zahlen von 0 bis 100.");
   points.addEventListener("change", () => {
-    if (points.checkValidity()) save({ points: points.value === "" ? null : Number(points.value) });
-    else points.reportValidity();
+    checkPoints();
+    if (points.validity.valid) save({ points: points.value === "" ? null : Number(points.value) }, points);
   });
-  const due = h("input", { type: "date", onchange: () => save({ due_date: due.value || null }) });
+  // Ein einzelnes „e“ ergibt keinen Wert und deshalb auch kein change
+  points.addEventListener("blur", () => { if (points.validity.badInput) checkPoints(); });
+  const dueFault = faultNote(`fault-due-${id}`);
+  const due = dateInput(story.due_date, () => {
+    const { valid, badInput } = due.validity;
+    setFault(due, dueFault, valid ? "" : badInput ? "Das Datum ist unvollständig." : "Nur Jahre von 2000 bis 2100.");
+    if (valid && state && !deleted) save({ due_date: due.value || null }, due);
+  });
   const inSprint = h("input", { type: "checkbox", onchange: () => moveStory(storyOf(id), { in_sprint: inSprint.checked }) });
   const sprintRow = h("label", { class: "field" }, h("span", null, "Im Sprint"), inSprint);
   const dates = h("p", { class: "muted small" });
@@ -1248,22 +1489,29 @@ function storyDetail(id, close) {
   const drawSubs = () => {
     const items = subsOf(id);
     subCount.textContent = items.length ? `${items.filter((sub) => sub.done).length} von ${items.length}` : "";
-    if (subs.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
-    const grip = document.activeElement?.closest(".grip");
-    const held = subs.contains(grip) && grip.parentNode.dataset.id;
-    subs.replaceChildren(...items.map((sub) => h("li", { class: sub.done ? "done" : "", "data-id": sub.id },
+    const rows = items.map((sub) => h("li", { class: sub.done ? "done" : "", "data-id": sub.id },
       items.length > 1 && subGrip(sub),
       subCheck(sub),
       h("input", {
         value: drafts.get(`subtasks/${sub.id}/title`)?.value ?? sub.title, maxlength: "300", "aria-label": "Unteraufgabe",
         oninput: (event) => keepDraft("subtasks", sub.id, "title", id, event.target.value),
-        onchange: (event) => {
-          if (!event.target.value.trim()) event.target.value = sub.title;
-          flush();
-        },
+        onchange: (event) => flushTitle(event.target, "subtasks", sub.id),
       }),
-      h("button", { class: "mini", type: "button", "aria-label": `${sub.title} löschen`, onclick: once(() => removeSub(sub)) }, icon("trash")))));
-    if (held) subs.querySelector(`[data-id="${held}"] .grip`)?.focus();
+      h("button", { class: "mini", type: "button", "aria-label": `${sub.title} löschen`, onclick: once(() => removeSub(sub)) }, icon("trash"))));
+    // Das Feld unter dem Cursor bleibt stehen, nur drumherum entsteht alles neu
+    const input = subs.contains(document.activeElement) && document.activeElement.tagName === "INPUT" ? document.activeElement : null;
+    const row = input?.closest("li");
+    const at = items.findIndex((sub) => String(sub.id) === row?.dataset.id);
+    if (at < 0) {
+      subs.replaceChildren(...rows);
+      return;
+    }
+    const parts = [...rows[at].children];
+    const twinAt = parts.findIndex((part) => part.tagName === "INPUT");
+    if (input.value !== parts[twinAt].value) input.value = parts[twinAt].value;
+    row.className = rows[at].className;
+    replaceAround(input, parts, twinAt);
+    replaceAround(row, rows, at);
   };
   const newKey = `stories/${id}/new`;
   const newSub = quickInput(newKey, { story: id }, { placeholder: "Neue Unteraufgabe", "aria-label": "Neue Unteraufgabe" });
@@ -1271,7 +1519,10 @@ function storyDetail(id, close) {
     const now = state && storyOf(id);
     if (state) drawUnsaved();
     if (!now) return;
-    const sync = (input, value) => { if (input !== document.activeElement) input.value = value; };
+    // Was gerade getippt wird oder als falsch markiert ist, bleibt stehen. Was nicht ankam, springt zurück.
+    const sync = (input, value) => {
+      if ((input !== document.activeElement || input === failed) && !input.hasAttribute("aria-invalid")) input.value = value;
+    };
     // Nur bei Abweichung zuweisen, sonst springt der Cursor. Textfelder kennen kein \r.
     const show = (input, value) => { if (input.value !== value.replace(/\r\n?/g, "\n")) input.value = value; };
     show(title, drafts.get(`stories/${id}/title`)?.value ?? now.title);
@@ -1281,12 +1532,13 @@ function storyDetail(id, close) {
     sync(priority, String(now.priority));
     sync(points, now.points === null ? "" : String(now.points));
     sync(due, now.due_date || "");
+    failed = null;
     const focused = status.contains(document.activeElement);
     status.replaceChildren(statusSelect(now, "detail"));
     if (focused) status.firstChild.focus();
     inSprint.checked = inActiveSprint(now);
     sprintRow.hidden = !activeSprint();
-    dates.textContent = `Angelegt am ${shortDate(now.created_at.slice(0, 10))}${now.done_at ? `, fertig seit ${shortDate(now.done_at)}` : ""}`;
+    dates.textContent = `Angelegt am ${shortDate(localDay(now.created_at))}${now.done_at ? `, fertig seit ${shortDate(now.done_at)}` : ""}`;
     drawSubs();
   };
   const field = (label, input) => h("label", { class: "field" }, h("span", null, label), input);
@@ -1303,7 +1555,7 @@ function storyDetail(id, close) {
       },
     }, newSub, h("button", { class: "btn", "aria-label": "Unteraufgabe hinzufügen" }, icon("plus")))),
     h("div", { class: "fields" }, h("h2", null, "Details"),
-      field("Epic", epic), field("Priorität", priority), field("Story Points", points), field("Fällig am", due), sprintRow),
+      field("Epic", epic), field("Priorität", priority), field("Story Points", points), pointsFault, field("Fällig am", due), dueFault, sprintRow),
     dates,
     h("div", null, h("button", {
       class: "btn danger", type: "button",
@@ -1316,7 +1568,14 @@ function storyDetail(id, close) {
       }),
     }, "Story löschen")));
   refresh();
-  return { node, flush, refresh };
+  const leave = () => {
+    const wrong = [["Story Points", pointsFault], ["Fälligkeit", dueFault]].filter(([, note]) => !note.hidden);
+    if (wrong.length && !deleted) {
+      toast(`${wrong.map(([name]) => name).join(" und ")} nicht gespeichert.${wrong.length > 1 ? "" : ` ${wrong[0][1].textContent}`}`);
+    }
+    flush();
+  };
+  return { node, flush: leave, refresh };
 }
 
 function columnSheet(column) {
@@ -1363,7 +1622,7 @@ function searchSheet() {
   const list = h("ul", { class: "hits" });
   const open = (hit) => {
     dialog.close();
-    if (hit.epic) location.hash = `#/epic/${hit.epic.id}`;
+    if (hit.epic) visit(`#/epic/${hit.epic.id}`);
     else openStory(hit.story.id);
   };
   const draw = () => list.replaceChildren(...hits.map((hit, index) => h("li", { "data-color": (hit.epic || epicOf(hit.story.epic_id)).color },
@@ -1408,11 +1667,10 @@ function helpSheet() {
 function sprintInputs(values) {
   const name = h("input", { value: values.name, maxlength: "100", required: true, autocomplete: "off" });
   const goal = h("textarea", { value: values.goal, maxlength: "1000", placeholder: "Was soll am Ende fertig sein?" });
-  const start = h("input", { type: "date", value: values.start_date, required: true });
-  const end = h("input", { type: "date", value: values.end_date, required: true });
-  if (!values.id) {
-    start.addEventListener("change", () => { if (start.value) end.value = isoDate(13, parseDate(start.value)); });
-  }
+  const end = dateInput(values.end_date, null, { required: true });
+  const start = dateInput(values.start_date, () => {
+    if (!values.id && start.validity.valid) end.value = isoDate(13, parseDate(start.value));
+  }, { required: true });
   return {
     nodes: [h("label", null, "Name", name), h("label", null, "Ziel", goal),
       h("div", { class: "two" }, h("label", null, "Start", start), h("label", null, "Ende", end))],
@@ -1445,7 +1703,8 @@ function closeSheet(sprint) {
       toast("Sprint abgeschlossen");
     }
   },
-  h("p", null, `${doneCount(stories)} von ${stories.length} Stories sind fertig.`),
+  h("p", null, stories.length ? `${doneCount(stories)} von ${stories.length} Stories sind fertig.`
+    : "In diesem Sprint liegen keine Stories. Danach kannst du einen neuen planen."),
   open > 0 && h("p", { class: "muted" }, `Wohin mit ${open === 1 ? "der offenen Story" : `den ${open} offenen Stories`}?`),
   open > 0 && segment([["backlog", "Ins Backlog"], ["next", "Nächster Sprint"]], mode, (value) => {
     mode = value;
@@ -1504,6 +1763,9 @@ function render() {
   }
   const main = document.getElementById("main");
   const same = route === lastRoute;
+  const held = document.activeElement === document.body ? null : areaOf(document.activeElement);
+  if (!same) trail.delete(main);
+  rememberFocus();
   const top = same ? window.scrollY : 0;
   const left = same ? [...main.querySelectorAll(".board")].map((board) => board.scrollLeft) : [];
   const active = main.contains(document.activeElement) && document.activeElement.id ? document.activeElement : null;
@@ -1518,6 +1780,13 @@ function render() {
     if (kept.start !== null) again.setSelectionRange(kept.start, kept.start);
   }
   window.scrollTo(0, top);
+  if (held && (same || held !== main)) recoverFocus(held);
+  // In einer neuen Ansicht geht es bei der Überschrift weiter
+  const title = main.querySelector("h1");
+  if (!same && title && byKeyboard && document.activeElement === document.body) {
+    title.tabIndex = -1;
+    title.focus({ preventScroll: true });
+  }
   lastRoute = route;
   drawn = performance.now();
   dodge();
@@ -1550,6 +1819,7 @@ function showLogin() {
   state = detail = null;
   refreshSheets.clear();
   document.querySelectorAll("dialog").forEach((dialog) => dialog.remove());
+  tieHistory();
   const username = h("input", { autocomplete: "username", autocapitalize: "none", required: true, maxlength: "64" });
   const password = h("input", { type: "password", autocomplete: "current-password", required: true, maxlength: "256" });
   const error = h("p", { class: "error", role: "alert" });
@@ -1633,7 +1903,7 @@ document.addEventListener("keydown", (event) => {
     // Selbst schließen: Ein zweites Esc könnte sonst mehrere Dialoge auf einmal schließen, auch ungefragt
     if (key !== "escape" || event.isComposing) return;
     event.preventDefault();
-    const dialog = [...document.querySelectorAll("dialog[open]")].at(-1);
+    const dialog = topDialog();
     if (dialog && !event.repeat) dismiss(dialog);
     return;
   }
@@ -1649,7 +1919,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
-  const go = (hash) => () => { location.hash = hash; };
+  const go = (hash) => () => visit(hash);
   const action = {
     c: captureSheet, "/": searchSheet, f: () => document.getElementById("filter-text")?.focus(), i: togglePanel, "?": helpSheet,
     1: go("#/"), 2: go("#/sprint"), 3: go("#/backlog"), 4: go("#/settings"),
@@ -1663,8 +1933,9 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && state && !editing && !dragging) load().catch(() => {});
 });
 window.addEventListener("beforeunload", (event) => {
-  if (drafts.size || parked.length || [...document.querySelectorAll("dialog")].some((dialog) => dialog.touched())) event.preventDefault();
+  if (drafts.size || parked.length || document.activeElement?.unsettled || [...document.querySelectorAll("dialog")].some((dialog) => dialog.touched())) event.preventDefault();
 });
+tieHistory(); // Nach dem Neuladen bei offenem Dialog
 load().catch((error) => {
   if (!root.children.length) {
     root.replaceChildren(h("div", { class: "login" }, h("h1", null, "Etappe"), h("p", null, error.message),
