@@ -66,7 +66,7 @@ def open_aside(api, open_page, **fields):
 def test_angefangenes_steht_schon_da_waehrend_es_noch_speichert(api, open_page):
     story, page, aside = open_aside(api, open_page)
     waiting = []
-    page.route("**/api/stories/*", waiting.append)
+    page.route("**/api/stories/*", lambda route: waiting.append(route))
     aside.get_by_label("Beschreibung").fill(TEXT)
     aside.locator("h2.key a").click()
     expect(page.locator("#main h1")).to_have_text(f"ET-{story}")
