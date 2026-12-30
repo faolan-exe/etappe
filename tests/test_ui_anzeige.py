@@ -1,5 +1,5 @@
 import pytest
-from conftest import WIDE, iso, sql, type_date
+from conftest import WIDE, iso, settle, sql, type_date
 from playwright.sync_api import expect
 
 PHONE = {"width": 390, "height": 844}
@@ -207,7 +207,7 @@ def test_getipptes_datum_wird_einmal_gesendet(api, open_page, typed, saved, leav
         page.locator("#main .issue .title").focus()
     else:
         page.keyboard.press(leave)
-    page.wait_for_timeout(300)
+    settle(page, 300)
     assert sent == [{"due_date": saved}]
     assert (api.story(story)["due_date"], due.input_value()) == (saved, saved)
     expect(page.locator("#toast")).to_be_hidden()
@@ -222,10 +222,10 @@ def test_datum_aus_dem_kalender_und_loeschen_speichern_sofort(api, open_page):
     due.click(position={"x": 5, "y": 5})
     due.fill("2027-03-04")
     expect(due).to_be_focused()
-    page.wait_for_timeout(200)
+    settle(page, 200)
     assert api.story(story)["due_date"] == "2027-03-04"
     due.fill("")
-    page.wait_for_timeout(200)
+    settle(page, 200)
     assert api.story(story)["due_date"] is None
     assert sent == [{"due_date": "2027-03-04"}, {"due_date": None}]
 
@@ -238,7 +238,7 @@ def test_datum_per_tastatur_loeschen_speichert_sofort(api, open_page):
     for _ in range(3):
         page.keyboard.press("Backspace")
         page.keyboard.press("ArrowRight")
-    page.wait_for_timeout(200)
+    settle(page, 200)
     assert sent == [{"due_date": None}]
     assert api.story(story)["due_date"] is None
 
@@ -339,7 +339,7 @@ def test_neue_story_trotz_filter_sichtbar_oder_gemeldet(api, open_page):
     page.locator(".quick-open").first.click()
     page.fill("#quick-column", "Neu dabei")
     page.keyboard.press("Enter")
-    page.wait_for_timeout(400)
+    settle(page, 400)
     assert by_title(api, "Neu dabei")
     assert "Neu dabei" in page.locator("#main").inner_text() or page.locator("#toast").is_visible()
 
