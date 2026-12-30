@@ -45,6 +45,7 @@ let pending = false;
 let drawn = 0;
 let queue = Promise.resolve();
 let detail = null;
+let page = null;
 let addingTo = null;
 let lastEpic = null;
 const openGroups = new Map();
@@ -312,7 +313,7 @@ function forget() {
   hideToast();
   drafts = new Map();
   parked = [];
-  reopen = detail = addingTo = owner = null;
+  reopen = detail = page = addingTo = owner = null;
   refreshSheets.clear();
   Object.assign(filters, NO_FILTER);
   document.querySelectorAll("dialog").forEach((dialog) => dialog.remove());
@@ -367,7 +368,7 @@ async function send(method, path, data, settle) {
 const FIELD_NAMES = { title: "Titel", notes: "Beschreibung" };
 const draftsOf = (storyId) => [...drafts.values()].filter((draft) => draft.story === storyId);
 const savedItem = (draft) => state[draft.table].find((item) => item.id === draft.id);
-const isOpen = (storyId) => detail?.id === storyId || refreshSheets.has(storyId);
+const isOpen = (storyId) => detail?.id === storyId || page?.id === storyId || refreshSheets.has(storyId);
 
 // base ist der gespeicherte Text, auf dem die Eingabe aufbaut
 function keepDraft(table, id, field, story, value) {
@@ -939,6 +940,34 @@ function epicView(id) {
     }, input, h("button", { class: "btn primary", "aria-label": "Story hinzufügen" }, icon("plus"))));
 }
 
+// Hält page passend zur Adresse. Solange sie dieselbe Story nennt, bleibt der Knoten stehen wie in der Leiste.
+function turnPage(id) {
+  if ((page?.id ?? null) === id) return;
+  const left = page;
+  page = null;
+  // Wie in leaveDetail: Zahl und Datum zählen erst mit dem Verlassen des Feldes
+  if (left?.node.contains(document.activeElement)) document.activeElement.blur();
+  left?.flush();
+  if (!page && storyOf(id)) page = { id, ...storyDetail(id, () => {}) };
+}
+
+function storyView(id) {
+  const story = storyOf(id);
+  if (!story) {
+    // Wie in epicView. Nach dem Löschen geht es beim Epic weiter.
+    if (!guarded()) location.replace(page && epicOf(page.epic) ? `#/epic/${page.epic}` : "#/");
+    return [];
+  }
+  const epic = epicOf(story.epic_id);
+  page.epic = epic.id;
+  return [
+    h("div", { class: "head", "data-color": epic.color }, h("div", null,
+      h("a", { class: "epic-tag", href: `#/epic/${epic.id}`, "aria-label": `Zum Epic ${epic.title}` }, epic.title),
+      h("h1", { class: "key num" }, icon("story"), storyKey(story)))),
+    page.node,
+  ];
+}
+
 function boardColumn(column, stories, lane) {
   const all = stories.filter((story) => story.column_id === column.id);
   const shown = all.filter((story) => matches(story) && (!lane || story.epic_id === lane.id));
@@ -1370,6 +1399,7 @@ function captureSheet() {
 
 // Breite Fenster zeigen die Story rechts neben dem Inhalt, schmale als Dialog
 function openStory(id) {
+  if (page?.id === id) return;
   if (!docked.matches) {
     const view = storyDetail(id, () => dialog.close());
     refreshSheets.set(id, view.refresh);
@@ -1554,7 +1584,7 @@ function storyDetail(id, close) {
     drawSubs();
   };
   const field = (label, input) => h("label", { class: "field" }, h("span", null, label), input);
-  const node = h("div", { class: "detail" }, title, status, unsaved,
+  const node = h("div", { class: "detail" }, h("div", { class: "part" }, title, status, unsaved,
     h("label", null, "Beschreibung", notes),
     h("div", null, h("div", { class: "sec" }, h("h2", null, "Unteraufgaben"), subCount), subs, h("form", {
       class: "quick",
@@ -1565,7 +1595,8 @@ function storyDetail(id, close) {
         newSub.value = "";
         await create(newKey, { story: id }, "subtasks", { story_id: id, title: text });
       },
-    }, newSub, h("button", { class: "btn", "aria-label": "Unteraufgabe hinzufügen" }, icon("plus")))),
+    }, newSub, h("button", { class: "btn", "aria-label": "Unteraufgabe hinzufügen" }, icon("plus"))))),
+  h("div", { class: "part" },
     h("div", { class: "fields" }, h("h2", null, "Details"),
       field("Epic", epic), field("Priorität", priority), field("Story Points", points), pointsFault, field("Fällig am", due), dueFault, sprintRow),
     dates,
@@ -1578,7 +1609,7 @@ function storyDetail(id, close) {
         else deleted = false;
         return result;
       }),
-    }, "Story löschen")));
+    }, "Story löschen"))));
   refresh();
   const leave = () => {
     const wrong = [["Story Points", pointsFault], ["Fälligkeit", dueFault]].filter(([, note]) => !note.hidden);
@@ -1736,7 +1767,7 @@ function navigation(route) {
     link("#/backlog", "Backlog", "backlog", route === "backlog"),
     link("#/settings", "Mehr", "settings", route === "settings"),
     epics.length > 0 && h("div", { class: "nav-epics" }, h("h2", null, "Epics"), epics.map((epic) => h("a", {
-      href: `#/epic/${epic.id}`, "data-color": epic.color, "aria-current": route === `epic/${epic.id}` ? "page" : null,
+      href: `#/epic/${epic.id}`, "data-color": epic.color, "aria-current": route === `epic/${epic.id}` ? "page" : page?.epic === epic.id && "true",
     }, h("span", { class: "dot" }, epic.title), h("span", { class: "num small" }, String(storiesOf(epic.id).filter((story) => story.status !== "done").length))))),
   ].filter(Boolean);
 }
@@ -1757,8 +1788,8 @@ function togglePanel() {
 
 const currentRoute = () => location.hash.replace(/^#\/?/, "");
 
-// Hauptteil und Navigation entstehen bei jeder Änderung neu. Die rechte Spalte behält eine offene Story,
-// damit Eingaben darin nicht verloren gehen, bis die Ansicht wechselt.
+// Hauptteil und Navigation entstehen bei jeder Änderung neu. Eine offene Story bleibt stehen, bis die Ansicht wechselt,
+// rechts wie in ihrer eigenen Ansicht. So gehen Eingaben darin nicht verloren.
 function render() {
   if (!state) return;
   if (dragging || pressed) {
@@ -1770,8 +1801,10 @@ function render() {
   const route = currentRoute();
   leaveDetail(route);
   const epic = route.match(/^epic\/(\d+)$/);
+  const story = route.match(/^story\/(\d+)$/);
+  turnPage(story && Number(story[1]));
   const views = { sprint: sprintView, backlog: backlogView, settings: settingsView };
-  const content = epic ? epicView(Number(epic[1])) : (views[route] || homeView)();
+  const content = epic ? epicView(Number(epic[1])) : story ? storyView(Number(story[1])) : (views[route] || homeView)();
   if (!document.getElementById("main")) {
     root.replaceChildren(h("div", { class: "shell", id: "shell" }, topbar(),
       h("nav", { class: "nav", id: "nav", "aria-label": "Hauptmenü" }), h("main", { id: "main" }), h("aside", { id: "aside", "aria-label": "Infoleiste" })));
@@ -1785,7 +1818,10 @@ function render() {
   const left = same ? [...main.querySelectorAll(".board")].map((board) => board.scrollLeft) : [];
   const active = main.contains(document.activeElement) && document.activeElement.id ? document.activeElement : null;
   const kept = active && { id: active.id, start: active.tagName === "INPUT" ? active.selectionStart : null };
-  main.replaceChildren(...unsavedNotes(), ...[content].flat().filter(Boolean));
+  const nodes = [...unsavedNotes(), ...[content].flat().filter(Boolean)];
+  if (page && main.contains(page.node) && nodes.includes(page.node)) replaceAround(page.node, nodes, nodes.indexOf(page.node));
+  else main.replaceChildren(...nodes);
+  page?.refresh();
   document.getElementById("nav").replaceChildren(...navigation(route));
   renderAside(route);
   main.querySelectorAll(".board").forEach((board, index) => { board.scrollLeft = left[index] || 0; });
@@ -1807,13 +1843,17 @@ function render() {
   dodge();
 }
 
+const storyLink = (story) => h("a", {
+  href: `#/story/${story.id}`, title: "Als eigene Ansicht öffnen", "aria-label": `${storyKey(story)} als eigene Ansicht öffnen`,
+}, icon("story"), storyKey(story));
+
 function renderAside(route) {
   const aside = document.getElementById("aside");
   if (detail && !storyOf(detail.id)) detail = null;
   if (detail) {
     detail.refresh();
     if (!aside.contains(detail.node)) {
-      aside.replaceChildren(h("div", { class: "top" }, h("h2", { class: "key num" }, icon("story"), storyKey(storyOf(detail.id))),
+      aside.replaceChildren(h("div", { class: "top" }, h("h2", { class: "key num" }, storyLink(storyOf(detail.id))),
         h("button", { class: "icon", type: "button", title: "Schließen (Esc)", "aria-label": "Story schließen", onclick: closeDetail }, icon("close"))), detail.node);
     }
     document.querySelectorAll(`#main .card[data-id="${detail.id}"]:not(.epic), #main .issue[data-id="${detail.id}"]`).forEach((node) => node.classList.add("selected"));
@@ -1831,7 +1871,7 @@ function renderAside(route) {
 function showLogin() {
   session += 1;
   queue = Promise.resolve();
-  state = detail = null;
+  state = detail = page = null;
   refreshSheets.clear();
   document.querySelectorAll("dialog").forEach((dialog) => dialog.remove());
   tieHistory();
