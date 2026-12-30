@@ -37,7 +37,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .btn.primary:hover{filter:brightness(1.1)}
 .btn.danger{color:var(--danger)}
 .btn.plain{background:none}
-.btn:disabled{opacity:.55}
+.btn:disabled,.btn[aria-disabled=true]{opacity:.55}
 a.btn{text-decoration:none;color:var(--ink)}
 a.btn.primary{color:var(--on-accent)}
 .btn svg{width:18px;height:18px}
@@ -50,7 +50,7 @@ a.btn.primary{color:var(--on-accent)}
 .count.doing{background:var(--doing-bg)}
 .count.done{background:var(--done-bg)}
 .counts{display:flex;gap:4px}
-.badge{padding:1px 6px;border-radius:3px;background:var(--doing-bg);font-size:13px;font-weight:500;white-space:nowrap}
+.badge{max-width:180px;overflow:hidden;text-overflow:ellipsis;padding:1px 6px;border-radius:3px;background:var(--doing-bg);font-size:13px;font-weight:500;white-space:nowrap}
 .epic-tag{display:inline-block;max-width:100%;padding:1px 7px;border-radius:3px;background:color-mix(in srgb,var(--c) 18%,transparent);color:var(--ink);font-size:13px;font-weight:500;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dot::before{content:"";display:inline-block;width:9px;height:9px;margin-right:8px;border-radius:2px;background:var(--c)}
 .key{display:inline-flex;align-items:center;gap:5px;color:var(--muted);font-size:13px;font-weight:500}
@@ -144,6 +144,9 @@ form.quick-add{display:grid;gap:6px;margin-top:6px;padding:8px;border-radius:4px
 .group summary::before{content:"";width:7px;height:7px;margin:0 4px;border:solid var(--muted);border-width:0 2px 2px 0;rotate:-45deg;flex:none}
 .group[open] summary::before{rotate:45deg}
 .group summary b{flex:1;min-width:0;font-weight:600;overflow-wrap:anywhere}
+.group .tools{display:flex;align-items:center;gap:4px}
+.group .tools .btn{margin-right:4px;background:var(--raised)}
+.group .tools .btn:not([aria-disabled=true]):hover{background:var(--hover)}
 .subs li{display:flex;align-items:center}
 .issue .subs{margin-left:10px}
 .subs span{flex:1;min-width:0;font-size:15px;overflow-wrap:anywhere}
@@ -339,6 +342,13 @@ textarea.big{font-size:19px}
 aside{position:sticky;top:var(--bar);display:block;height:calc(100dvh - var(--bar));padding:16px;overflow:auto;border-left:1px solid var(--line)}
 }
 @media (min-width:1700px){.shell:not(.no-panel){grid-template-columns:240px minmax(0,1fr) 420px}}
+/* Kopf eines Sprints auf dem Handy: oben Name und Zähler, darunter Zeitraum und Knöpfe */
+@media (max-width:619.98px){
+.group.sprint summary{flex-wrap:wrap;gap:4px 10px;padding-block:8px}
+.group.sprint summary b{flex:1 1 calc(100% - 150px)}
+.group.sprint .when{order:1;flex:1;margin-left:27px}
+.group.sprint .tools{order:1}
+}
 /* Die Meldung liegt über einem Dialog in dem Streifen, der oben frei bleibt */
 @media (max-width:619.98px){dialog{max-height:calc(100dvh - 84px - env(safe-area-inset-top,0px))}}
 @media (min-width:620px) and (max-width:999.98px){dialog{max-height:min(86dvh,calc(100dvh - 132px))}}

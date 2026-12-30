@@ -495,12 +495,17 @@ const epicOf = (id) => state.epics.find((epic) => epic.id === id);
 const storiesOf = (id) => state.stories.filter((story) => story.epic_id === id);
 const subsOf = (id) => state.subtasks.filter((sub) => sub.story_id === id);
 const activeSprint = () => state.sprints.find((sprint) => sprint.state === "active");
+const plannedSprints = () => state.sprints.filter((sprint) => sprint.state === "planned")
+  .sort((a, b) => a.start_date.localeCompare(b.start_date) || a.id - b.id);
+// Alle Sprints, die Stories annehmen: der laufende, dann die geplanten, der nächste zuerst
+const openSprints = () => [activeSprint(), ...plannedSprints()].filter(Boolean);
 const sprintStories = (sprint) => state.stories.filter((story) => story.sprint_id === sprint.id)
   .sort((a, b) => a.board_position - b.board_position || a.id - b.id);
 const columnOf = (story) => state.columns.find((column) => column.id === story.column_id);
 const storyOf = (id) => state.stories.find((story) => story.id === id);
 const storyKey = (story) => `ET-${story.id}`;
 const inActiveSprint = (story) => Boolean(activeSprint() && story.sprint_id === activeSprint().id);
+const sprintOf = (story) => openSprints().find((sprint) => sprint.id === story.sprint_id);
 const isOverdue = (story) => story.status !== "done" && story.due_date !== null && daysUntil(story.due_date) < 0;
 const pointSum = (stories) => stories.reduce((sum, story) => sum + (story.points || 0), 0);
 const idsOf = (items) => items.map((item) => item.id);
@@ -521,7 +526,8 @@ const spanDates = ({ start_date: start, end_date: end }) => [dateText(start, yea
   yearOf(start) === yearOf(end) ? shortDate(end) : dateText(end, true)];
 // Zeitstempel des Servers sind UTC
 const localDay = (stamp) => isoDate(0, new Date(`${stamp.replace(" ", "T")}Z`));
-const daysUntil = (value) => Math.round((parseDate(value) - parseDate(isoDate())) / 86400000);
+const daysBetween = (from, to) => Math.round((parseDate(to) - parseDate(from)) / 86400000);
+const daysUntil = (value) => daysBetween(isoDate(), value);
 
 function timing(sprint) {
   const start = daysUntil(sprint.start_date);
@@ -576,18 +582,18 @@ function filterNote() {
 function tellIfFiltered(id) {
   const story = state && storyOf(id);
   if (!story || matches(story)) return false;
-  const listed = { "#/sprint": inActiveSprint(story), "#/backlog": inActiveSprint(story) || story.status !== "done" }[location.hash];
+  const listed = { "#/sprint": inActiveSprint(story), "#/backlog": sprintOf(story) || story.status !== "done" }[location.hash];
   if (listed) toast(`${storyKey(story)} angelegt, aber vom Filter ausgeblendet`, resetFilters, "Filter zurücksetzen");
   return Boolean(listed);
 }
 
 // Wo eine Story gerade liegt, mit den Nachbarn in Sprint, Spalte und Epic
 function placeOf(story) {
-  const inSprint = inActiveSprint(story);
-  const planned = inSprint ? sprintStories(activeSprint()) : [];
+  const sprint = sprintOf(story);
+  const stories = sprint ? sprintStories(sprint) : [];
   return {
-    id: story.id, column_id: story.column_id, in_sprint: inSprint, done_at: story.done_at, sprint: idsOf(planned),
-    column: idsOf(planned.filter((other) => other.column_id === story.column_id)), epic: idsOf(storiesOf(story.epic_id)),
+    id: story.id, column_id: story.column_id, sprint_id: sprint?.id ?? null, done_at: story.done_at, sprint: idsOf(stories),
+    column: idsOf(stories.filter((other) => other.column_id === story.column_id)), epic: idsOf(storiesOf(story.epic_id)),
   };
 }
 
@@ -595,11 +601,13 @@ function placeOf(story) {
 function offerUndo(before, changes, sorted) {
   const undo = {};
   if ("column_id" in changes && changes.column_id !== before.column_id) undo.column_id = before.column_id;
-  if ("in_sprint" in changes && changes.in_sprint !== before.in_sprint) undo.in_sprint = before.in_sprint;
+  if ("sprint_id" in changes && changes.sprint_id !== before.sprint_id) undo.sprint_id = before.sprint_id;
   if (!Object.keys(undo).length) return;
   const story = storyOf(before.id);
   if (!story) return;
-  const place = "in_sprint" in undo ? (changes.in_sprint ? "im Sprint" : "im Backlog") : `in „${columnOf(story).name}“`;
+  const sprint = sprintOf(story);
+  const place = !("sprint_id" in undo) ? `in „${columnOf(story).name}“`
+    : !sprint ? "im Backlog" : sprint.state === "active" ? "im Sprint" : `in „${sprint.name}“`;
   toast(`${storyKey(story)} ist jetzt ${place}`, () => takeBack(before, undo, sorted));
 }
 
@@ -609,7 +617,8 @@ async function takeBack(before, undo, sorted) {
   await queue;
   if (!state) return;
   const story = storyOf(before.id);
-  const data = { kind: "board", ids: before.in_sprint && activeSprint() ? sprintOrder(before) : [], moved: before.id, ...undo };
+  const sprint = openSprints().find((item) => item.id === before.sprint_id);
+  const data = { kind: "board", ids: sprint ? sprintOrder(sprint, before) : [], moved: before.id, ...undo };
   if (sorted && story) Object.assign(data, { kind: "stories", board: data.ids, ids: putBack(idsOf(storiesOf(story.epic_id)), before.epic, before.id) });
   if ("column_id" in undo && before.done_at && story?.status !== "done") data.done_at = before.done_at;
   let failure = null;
@@ -620,9 +629,10 @@ async function takeBack(before, undo, sorted) {
 
 const putBack = (all, old, id) => mergeOrder(all, old.filter((other) => other === id || all.includes(other)), id);
 
-// Der Platz in der Spalte zählt. Der in der gesamten Sprint-Liste gilt nur, wenn er dazu passt.
-function sprintOrder(before) {
-  const all = idsOf(sprintStories(activeSprint()));
+// Im laufenden Sprint zählt der Platz in der Spalte. Der in der gesamten Sprint-Liste gilt nur, wenn er dazu passt.
+function sprintOrder(sprint, before) {
+  const all = idsOf(sprintStories(sprint));
+  if (sprint.state === "planned") return putBack(all, before.sprint, before.id);
   const column = before.column.filter((id) => id === before.id || (all.includes(id) && storyOf(id).column_id === before.column_id));
   const order = putBack(all, before.sprint, before.id);
   return order.filter((id) => column.includes(id)).join() === column.join() ? order : putBack(all, column, before.id);
@@ -677,6 +687,16 @@ function setFault(input, note, text) {
     if (text) input.setAttribute(name, value);
     else input.removeAttribute(name);
   }
+}
+
+// sprint_id aus einem Auswahlfeld, leer heißt kein Sprint
+const sprintValue = (select) => (select.value ? Number(select.value) : null);
+
+// Ein abgeschlossener Sprint steht nur bei Stories zur Wahl, die schon darin liegen
+function sprintOptions(story) {
+  const closed = story && state.sprints.find((sprint) => sprint.id === story.sprint_id && sprint.state === "closed");
+  return [["", "Kein Sprint"], ...openSprints().map((sprint) => [sprint.id, sprint.state === "active" ? `${sprint.name} (läuft)` : sprint.name]),
+    ...(closed ? [[closed.id, `${closed.name} (abgeschlossen)`]] : [])];
 }
 
 function statusSelect(story, place) {
@@ -735,7 +755,9 @@ function storyCard(story) {
 
 function storyRow(story, options = {}) {
   const epic = epicOf(story.epic_id);
-  const inSprint = inActiveSprint(story);
+  const sprint = sprintOf(story);
+  const target = openSprints()[0];
+  const goal = target && (target.state === "active" ? "in den Sprint" : `in „${target.name}“`);
   const subs = options.subs ? subsOf(story.id) : [];
   return h("li", {
     class: `issue ${story.status}`, "data-id": story.id, "data-epic": epic.id, "data-color": epic.color, onclick: openOnClick(story.id),
@@ -745,14 +767,14 @@ function storyRow(story, options = {}) {
     h("button", { class: "title", type: "button", onclick: () => openStory(story.id) }, story.title),
     h("div", { class: "facts" },
       options.epic && h("span", { class: "epic-tag" }, epic.title),
-      options.showSprint && inSprint && h("span", { class: "badge" }, "Im Sprint"),
+      options.showSprint && sprint && h("span", { class: "badge" }, sprint.state === "active" ? "Im Sprint" : sprint.name),
       storyFacts(story),
       statusSelect(story, "row"),
-      activeSprint() && (inSprint || story.status !== "done") && h("button", {
-        class: "mini", type: "button", title: inSprint ? "Aus dem Sprint nehmen" : "In den Sprint",
-        "aria-label": inSprint ? `${story.title} aus dem Sprint nehmen` : `${story.title} in den Sprint`,
-        onclick: once(() => moveStory(story, { in_sprint: !inSprint })),
-      }, icon(inSprint ? "out" : "into")))),
+      (sprint || (target && story.status !== "done")) && h("button", {
+        class: "mini", type: "button", title: sprint ? "Aus dem Sprint nehmen" : goal.replace("i", "I"),
+        "aria-label": sprint ? `${story.title} aus dem Sprint nehmen` : `${story.title} ${goal}`,
+        onclick: once(() => moveStory(story, { sprint_id: sprint ? null : target.id })),
+      }, icon(sprint ? "out" : "into")))),
   subs.length > 0 && subList(story.id, subs.map((sub) => h("li", { class: sub.done ? "done" : "", "data-id": sub.id },
     subs.length > 1 && subGrip(sub, `grip-${sub.id}`), subCheck(sub), h("span", null, sub.title)))));
 }
@@ -1032,11 +1054,16 @@ function boardView(stories) {
 function sprintView() {
   const sprint = activeSprint();
   if (!sprint) {
+    const [next] = plannedSprints();
     return [
       h("div", { class: "head" }, h("div", null, h("h1", null, "Sprint"))),
       h("div", { class: "empty" }, h("h2", null, "Gerade läuft kein Sprint"),
-        h("p", { class: "muted" }, "Leg Zeitraum und Ziel fest. Danach ziehst du Stories aus dem Backlog hinein."),
-        h("button", { class: "btn primary", type: "button", onclick: () => sprintSheet() }, "Sprint planen")),
+        next ? [h("p", null, "Als Nächstes geplant: ", h("b", null, next.name)),
+          h("p", { class: "muted" }, `${spanDates(next).join(" bis ")}, ${plural(sprintStories(next).length, "Story", "Stories")}`),
+          next.goal && h("p", { class: "goal" }, next.goal),
+          h("div", { class: "row" }, startButton(next, "primary"), h("a", { class: "btn", href: "#/backlog" }, "Zum Backlog"))]
+          : [h("p", { class: "muted" }, "Leg Zeitraum und Ziel fest. Danach ziehst du Stories aus dem Backlog hinein."),
+            h("button", { class: "btn primary", type: "button", onclick: () => sprintSheet(null, true) }, "Sprint starten")]),
     ];
   }
   const stories = sprintStories(sprint);
@@ -1056,11 +1083,28 @@ function sprintView() {
   ];
 }
 
+// Bleibt anklickbar, solange ein anderer Sprint läuft, und nennt dann den Grund: Ein gesperrter Knopf zeigt ihn weder
+// auf dem Handy noch bei Bedienung mit der Tastatur.
+function startButton(sprint, look = "") {
+  const running = activeSprint();
+  const reason = running && `Erst „${running.name}“ abschließen, dann lässt sich dieser Sprint starten.`;
+  return h("button", {
+    class: `btn ${look}`, type: "button", title: reason, "aria-label": `${sprint.name} starten`, "aria-disabled": reason ? "true" : null,
+    onclick: () => (reason ? toast(reason) : sprintSheet(sprint, true)),
+  }, "Starten");
+}
+
+function deleteSprintSheet(sprint) {
+  const count = sprintStories(sprint).length;
+  confirmSheet("Sprint löschen?", `„${sprint.name}“ wird gelöscht. ${count
+    ? `${count === 1 ? "Die Story darin geht" : `Die ${count} Stories darin gehen`} zurück ins Backlog.` : "Er enthält keine Stories."}`,
+  "Sprint löschen", () => send("DELETE", `sprints/${sprint.id}`));
+}
+
 function backlogView() {
-  const open = state.stories.filter((story) => !inActiveSprint(story) && story.status !== "done");
-  const sprint = activeSprint();
-  const planned = sprint ? sprintStories(sprint) : [];
-  const shownPlanned = planned.filter(matches);
+  const open = state.stories.filter((story) => !sprintOf(story) && story.status !== "done");
+  const sprints = openSprints();
+  const planned = sprints.flatMap(sprintStories);
   const groups = ["focus", "backlog", "paused", "done"].flatMap((status) => state.epics.filter((epic) => epic.status === status));
   // Ein Filter klappt alles auf, sonst blieben Treffer verborgen. Danach gilt wieder, was vorher auf und zu war.
   if (!filtering()) openWhileFiltering.clear();
@@ -1072,16 +1116,27 @@ function backlogView() {
       ontoggle: (event) => { if (event.currentTarget.open !== start || memory.has(key)) memory.set(key, event.currentTarget.open); },
     }, h("summary", null, head), list);
   };
+  const sprintGroup = (sprint) => {
+    const stories = sprintStories(sprint);
+    const shown = stories.filter(matches);
+    const dates = spanDates(sprint).join(" bis ");
+    return group(`sprint-${sprint.id}`, { class: "group sprint" }, true,
+      [h("b", null, sprint.name), h("span", { class: "muted small when" }, sprint.state === "active" ? `${dates}, ${timing(sprint)}` : dates),
+        categoryCounts(shown),
+        sprint.state === "planned" && h("span", { class: "tools" }, startButton(sprint),
+          h("button", { class: "mini", type: "button", title: "Sprint bearbeiten", "aria-label": `${sprint.name} bearbeiten`, onclick: () => sprintSheet(sprint) }, icon("edit")),
+          h("button", { class: "mini", type: "button", title: "Sprint löschen", "aria-label": `${sprint.name} löschen`, onclick: () => deleteSprintSheet(sprint) }, icon("trash")))],
+      sortable(h("ul", { class: "list drop", "aria-label": sprint.name, "data-empty": stories.length ? "Hier passt nichts zum Filter" : "Stories hierher ziehen" },
+        shown.map((story) => storyRow(story, { epic: true }))),
+      { kind: "board", ids: idsOf(stories), set: { sprint_id: sprint.id } }, { group: storyGroup }));
+  };
   return h("div", null,
     h("div", { class: "head" }, h("div", null, h("h1", null, "Backlog"),
-      h("p", { class: "muted" }, `${plural(open.length, "offene Story", "offene Stories")} außerhalb des Sprints`))),
+      h("p", { class: "muted" }, `${plural(open.length, "offene Story", "offene Stories")} ohne Sprint`)),
+    h("button", { class: "btn", type: "button", onclick: () => sprintSheet() }, icon("plus"), "Sprint anlegen")),
     h("div", { class: "toolbar" }, filterBar([...planned, ...open].filter(matches).length, planned.length + open.length)),
     planned.length + open.length > 0 && ![...planned, ...open].some(matches) && filterNote(),
-    sprint ? group("sprint", {}, true,
-      [h("b", null, sprint.name), h("span", { class: "muted small" }, timing(sprint)), categoryCounts(shownPlanned)],
-      sortable(h("ul", { class: "list drop", "data-empty": planned.length ? "Hier passt nichts zum Filter" : "Stories hierher ziehen" }, shownPlanned.map((story) => storyRow(story, { epic: true }))),
-        { kind: "board", ids: idsOf(planned), set: { in_sprint: true } }, { group: storyGroup }))
-      : h("p", { class: "note" }, "Es läuft kein Sprint. ", h("a", { href: "#/sprint" }, "Sprint planen")),
+    sprints.length ? sprints.map(sprintGroup) : h("p", { class: "note" }, "Es läuft kein Sprint, und es ist keiner geplant."),
     groups.map((epic) => {
       const items = open.filter((story) => story.epic_id === epic.id);
       const shown = items.filter(matches);
@@ -1092,8 +1147,8 @@ function backlogView() {
         [h("b", { class: "dot" }, epic.title),
           epic.status !== "backlog" && h("span", { class: "muted small" }, Object.fromEntries(EPIC_STATUS)[epic.status]),
           h("span", { class: "count num" }, filtering() ? `${shown.length} von ${items.length}` : String(items.length))],
-        sortable(h("ul", { class: "list drop", "data-epic": epic.id, "data-empty": "Alles im Sprint" }, shown.map((story) => storyRow(story))),
-          { kind: "stories", ids: idsOf(storiesOf(epic.id)), set: { in_sprint: false } }, { group: storyGroup }));
+        sortable(h("ul", { class: "list drop", "data-epic": epic.id, "data-empty": sprints.length > 1 ? "Alles eingeplant" : "Alles im Sprint" }, shown.map((story) => storyRow(story))),
+          { kind: "stories", ids: idsOf(storiesOf(epic.id)), set: { sprint_id: null } }, { group: storyGroup }));
     }),
     !open.length && !planned.length && h("div", { class: "empty" }, h("h2", null, "Backlog ist leer"),
       h("p", { class: "muted" }, "Neue Stories legst du mit dem Plus an.")));
@@ -1338,13 +1393,12 @@ function captureSheet() {
   const points = h("input", { type: "number", min: "0", max: "100", inputmode: "numeric" });
   const due = dateInput();
   const notes = h("textarea", { maxlength: "10000" });
-  const inSprint = h("input", { type: "checkbox" });
-  inSprint.checked = location.hash === "#/sprint";
+  const sprint = selectBox(sprintOptions(), (location.hash === "#/sprint" && activeSprint()?.id) || "");
   const more = h("input", { type: "checkbox" });
   const dialog = sheet("Neue Story", lockingForm(async () => {
     lastEpic = Number(epic.value);
     const data = {
-      title: title.value, epic_id: lastEpic, in_sprint: Boolean(activeSprint()) && inSprint.checked, notes: notes.value,
+      title: title.value, epic_id: lastEpic, sprint_id: sprintValue(sprint), notes: notes.value,
       priority: Number(priority.value), points: points.value === "" ? null : Number(points.value), due_date: due.value || null,
     };
     const result = await send("POST", "stories", data);
@@ -1362,7 +1416,7 @@ function captureSheet() {
   h("label", null, "Epic", epic),
   h("div", { class: "three" }, h("label", null, "Priorität", priority), h("label", null, "Story Points", points), h("label", null, "Fällig am", due)),
   h("label", null, "Beschreibung", notes),
-  activeSprint() && h("label", { class: "switch" }, "Direkt in den Sprint", inSprint),
+  openSprints().length > 0 && h("label", null, "Sprint", sprint),
   h("label", { class: "switch" }, "Danach gleich die nächste anlegen", more),
   h("button", { class: "btn primary" }, "Story anlegen")));
   title.focus();
@@ -1481,8 +1535,8 @@ function storyDetail(id, close) {
     setFault(due, dueFault, valid ? "" : badInput ? "Das Datum ist unvollständig." : "Nur Jahre von 2000 bis 2100.");
     if (valid && state && !deleted) save({ due_date: due.value || null }, due);
   });
-  const inSprint = h("input", { type: "checkbox", onchange: () => moveStory(storyOf(id), { in_sprint: inSprint.checked }) });
-  const sprintRow = h("label", { class: "field" }, h("span", null, "Im Sprint"), inSprint);
+  const sprint = h("select", { onchange: () => moveStory(storyOf(id), { sprint_id: sprintValue(sprint) }) });
+  const sprintRow = h("label", { class: "field" }, h("span", null, "Sprint"), sprint);
   const dates = h("p", { class: "muted small" });
   const subs = subList(id);
   const subCount = h("span", { class: "muted num small" });
@@ -1548,8 +1602,14 @@ function storyDetail(id, close) {
     const focused = status.contains(document.activeElement);
     status.replaceChildren(statusSelect(now, "detail"));
     if (focused) status.firstChild.focus();
-    inSprint.checked = inActiveSprint(now);
-    sprintRow.hidden = !activeSprint();
+    const sprints = sprintOptions(now);
+    // Nur bei Abweichung neu, sonst klappt eine offene Auswahl zu
+    if (JSON.stringify(sprints) !== sprint.dataset.options) {
+      sprint.dataset.options = JSON.stringify(sprints);
+      sprint.replaceChildren(...sprints.map(([value, label]) => h("option", { value }, label)));
+    }
+    sprint.value = String(now.sprint_id ?? "");
+    sprintRow.hidden = sprints.length === 1;
     dates.textContent = `Angelegt am ${shortDate(localDay(now.created_at))}${now.done_at ? `, fertig seit ${shortDate(now.done_at)}` : ""}`;
     drawSubs();
   };
@@ -1679,9 +1739,13 @@ function helpSheet() {
 function sprintInputs(values) {
   const name = h("input", { value: values.name, maxlength: "100", required: true, autocomplete: "off" });
   const goal = h("textarea", { value: values.goal, maxlength: "1000", placeholder: "Was soll am Ende fertig sein?" });
-  const end = dateInput(values.end_date, null, { required: true });
+  // Solange der Sprint nicht läuft, zieht der Start das Ende mit und die Länge bleibt
+  let length = daysBetween(values.start_date, values.end_date);
+  const end = dateInput(values.end_date, () => {
+    if (start.value && end.value >= start.value) length = daysBetween(start.value, end.value);
+  }, { required: true });
   const start = dateInput(values.start_date, () => {
-    if (!values.id && start.validity.valid) end.value = isoDate(13, parseDate(start.value));
+    if ((!values.id || values.state === "planned") && start.value && start.validity.valid) end.value = isoDate(length, parseDate(start.value));
   }, { required: true });
   return {
     nodes: [h("label", null, "Name", name), h("label", null, "Ziel", goal),
@@ -1690,38 +1754,45 @@ function sprintInputs(values) {
   };
 }
 
-function newSprintValues(start = isoDate()) {
-  return { name: `Sprint ${state.sprints.length + 1}`, goal: "", start_date: start, end_date: isoDate(13, parseDate(start)) };
+// Schließt an den Sprint last an und wird genauso lang. Ist der schon vorbei, geht es heute los.
+function newSprintValues(last = openSprints().sort((a, b) => b.end_date.localeCompare(a.end_date))[0]) {
+  const start = last && daysUntil(last.end_date) >= 0 ? isoDate(1, parseDate(last.end_date)) : isoDate();
+  let number = state.sprints.length + 1;
+  while (state.sprints.some((sprint) => sprint.name === `Sprint ${number}`)) number += 1;
+  const length = last ? daysBetween(last.start_date, last.end_date) : 13;
+  return { name: `Sprint ${number}`, goal: "", start_date: start, end_date: isoDate(length, parseDate(start)) };
 }
 
-function sprintSheet(sprint) {
+// Ohne sprint entsteht ein neuer. start: Er läuft danach, sonst bleibt es bei der Planung.
+function sprintSheet(sprint, start = false) {
   const inputs = sprintInputs(sprint || newSprintValues());
-  const dialog = sheet(sprint ? "Sprint bearbeiten" : "Sprint planen", lockingForm(async () => {
-    if (await send(sprint ? "PATCH" : "POST", sprint ? `sprints/${sprint.id}` : "sprints", inputs.read())) dialog.close();
-  }, inputs.nodes, h("button", { class: "btn primary" }, sprint ? "Speichern" : "Sprint anlegen")));
+  const label = start ? "Sprint starten" : sprint ? "Speichern" : "Sprint anlegen";
+  const dialog = sheet(sprint && !start ? "Sprint bearbeiten" : label, lockingForm(async () => {
+    const data = sprint ? inputs.read() : { ...inputs.read(), planned: !start };
+    if (!await send(sprint && !start ? "PATCH" : "POST", !sprint ? "sprints" : `sprints/${sprint.id}${start ? "/start" : ""}`, data)) return;
+    dialog.close();
+    if (start) toast(`„${data.name.trim()}“ läuft`);
+  }, inputs.nodes, h("button", { class: "btn primary" }, label)));
 }
 
 function closeSheet(sprint) {
   const stories = sprintStories(sprint);
   const open = stories.length - doneCount(stories);
-  let mode = "backlog";
-  const after = daysUntil(sprint.end_date) < 0 ? isoDate() : isoDate(1, parseDate(sprint.end_date));
-  const inputs = sprintInputs(newSprintValues(after));
+  const planned = plannedSprints();
+  const inputs = sprintInputs(newSprintValues(sprint));
   const next = h("fieldset", { class: "form plain", hidden: true, disabled: true }, inputs.nodes);
+  const target = selectBox([...planned.map((item) => [item.id, `In „${item.name}“`]), ["backlog", "Ins Backlog"], ["next", "In einen neuen Sprint, der sofort startet"]],
+    planned[0]?.id ?? "backlog", { onchange: () => { next.hidden = next.disabled = target.value !== "next"; } });
   const dialog = sheet("Sprint abschließen", lockingForm(async () => {
-    const data = mode === "next" ? { carry: true, next: inputs.read() } : { carry: false };
+    const data = !open || target.value === "backlog" ? {} : target.value === "next" ? { carry: true, next: inputs.read() } : { move_to: Number(target.value) };
     if (await send("POST", `sprints/${sprint.id}/close`, data)) {
       dialog.close();
       toast("Sprint abgeschlossen");
     }
   },
   h("p", null, stories.length ? `${doneCount(stories)} von ${stories.length} Stories sind fertig.`
-    : "In diesem Sprint liegen keine Stories. Danach kannst du einen neuen planen."),
-  open > 0 && h("p", { class: "muted" }, `Wohin mit ${open === 1 ? "der offenen Story" : `den ${open} offenen Stories`}?`),
-  open > 0 && segment([["backlog", "Ins Backlog"], ["next", "Nächster Sprint"]], mode, (value) => {
-    mode = value;
-    next.hidden = next.disabled = value !== "next";
-  }),
+    : `In diesem Sprint liegen keine Stories. Danach kannst du ${planned.length ? "den nächsten starten" : "einen neuen planen"}.`),
+  open > 0 && h("label", null, `Wohin mit ${open === 1 ? "der offenen Story" : `den ${open} offenen Stories`}?`, target),
   next,
   h("button", { class: "btn primary" }, "Sprint abschließen")));
 }
