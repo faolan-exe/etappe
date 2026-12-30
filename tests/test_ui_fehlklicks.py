@@ -1,5 +1,5 @@
 import pytest
-from conftest import PASSWORD, WIDE, iso, sql
+from conftest import PASSWORD, WIDE, iso, settle, sql
 from playwright.sync_api import expect
 
 PHONE = {"width": 390, "height": 844}
@@ -111,7 +111,7 @@ def test_rueckgaengig_ist_im_story_dialog_bedienbar(api, open_page):
     expect(button).to_be_visible()
     box = button.bounding_box()
     page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-    page.wait_for_timeout(400)
+    settle(page, 400)
     assert api.story(story)["status"] == "todo"
 
 
@@ -136,7 +136,7 @@ def test_karte_laesst_sich_zuegig_zweimal_weiterschieben(api, open_page):
     page = open_page("sprint")
     page.get_by_role("button", name="A nach In Arbeit").click()
     page.get_by_role("button", name="A nach Fertig").click()
-    page.wait_for_timeout(300)
+    settle(page, 300)
     assert (by_title(api, "A")["status"], by_title(api, "B")["status"]) == ("done", "todo")
 
 
@@ -157,8 +157,10 @@ def test_zwei_papierkoerbe_nacheinander(api, open_page, pause):
     page = open_story(api, open_page)
     for name in ("a", "b", "d"):
         page.get_by_role("button", name=f"{name} löschen").click()
-        page.wait_for_timeout(pause)
-    page.wait_for_timeout(300)
+        if pause:  # zählt ab dem Neuzeichnen, kurz danach gilt ein Klick als Versehen
+            settle(page, 0)
+            page.wait_for_timeout(pause)
+    settle(page, 300)
     assert subs(api) == [("c", 0)]
 
 
@@ -342,7 +344,7 @@ def test_erneut_versuchen_doppelt_legt_nur_eine_story_an(api, open_page):
     page.wait_for_timeout(100)
     page.unroute("**/api/stories")
     page.keyboard.press("Enter")
-    page.wait_for_timeout(300)
+    settle(page, 300)
     assert [story["title"] for story in api.state()["stories"]] == ["Nächste"]
 
 
@@ -356,7 +358,7 @@ def test_rueckgaengig_stellt_das_fertig_datum_wieder_her(api, open_page):
     page.goto(page.url.split("#")[0] + f"#/epic/{api.state()['epics'][0]['id']}")
     page.locator("#main select.lozenge").last.select_option(label="In Arbeit")
     page.locator("#toast button").click()
-    page.wait_for_timeout(400)
+    settle(page, 400)
     assert (api.story(story)["status"], api.story(story)["done_at"]) == ("done", "2026-01-05")
 
 
@@ -368,7 +370,7 @@ def test_rueckgaengig_stellt_den_platz_im_board_wieder_her(api, open_page):
     page = open_page("sprint")
     page.get_by_role("button", name="A nach In Arbeit").click()
     page.locator("#toast button").click()
-    page.wait_for_timeout(400)
+    settle(page, 400)
     assert page.locator(".col").first.locator(".card .title").all_inner_texts() == ["A", "B", "C"]
 
 
@@ -432,6 +434,7 @@ def test_unteraufgabe_geht_auch_ohne_server_nicht_verloren(api, open_page):
     page.unroute("**/api/**")
     note.get_by_role("button", name="Erneut versuchen").dblclick()
     expect(note).to_be_hidden()
+    settle(page, 0)
     assert subs(api) == [("a", 0), ("b", 0)]
 
 
@@ -449,7 +452,7 @@ def test_rueckgaengig_nach_dem_ziehen(api, open_page):
     expect(page.locator(undo)).to_be_visible()
     assert by_title(api, "B")["status"] == "doing"
     page.locator(undo).click()
-    page.wait_for_timeout(300)
+    settle(page, 300)
     assert by_title(api, "B")["done_at"] == "2026-01-05"
     assert cards(page, 2) == ["A", "B", "C"]
 
@@ -463,7 +466,7 @@ def test_rueckgaengig_mit_filter_und_fremder_aenderung(api, open_page):
     api.call("PATCH", f"stories/{a}", {"title": "A neu"})
     api.call("PATCH", f"stories/{b}", {"title": "B passt neu", "points": 5})
     page.locator(undo).click()
-    page.wait_for_timeout(300)
+    settle(page, 300)
     page.fill("#filter-text", "")
     assert cards(page) == ["A neu", "B passt neu", "C", "D passt"]
     assert api.story(b)["points"] == 5
@@ -478,7 +481,7 @@ def test_rueckgaengig_nach_umsortieren_der_uebrigen(api, open_page):
     page.evaluate("load()")
     page.wait_for_timeout(200)
     page.locator(undo).click()
-    page.wait_for_timeout(300)
+    settle(page, 300)
     assert cards(page) == ["D", "C", "A", "B"]
 
 
@@ -551,7 +554,7 @@ def test_rueckgaengig_ohne_server_aendert_nichts_und_bleibt_moeglich(api, open_p
     assert api.story(stories[0])["status"] == "todo"
     page.unroute("**/api/**")
     page.locator(undo).click()
-    page.wait_for_timeout(300)
+    settle(page, 300)
     assert (cards(page, 2), api.story(stories[0])["done_at"]) == (["A", "B", "C"], "2026-01-05")
 
 
@@ -592,7 +595,7 @@ def test_meldung_zieht_mit_den_dialogen_um(api, open_page, size):
     expect(page.locator("dialog")).to_have_count(0)
     usable(False)
     page.locator(undo).click()
-    page.wait_for_timeout(300)
+    settle(page, 300)
     assert api.story(story)["status"] == "todo"
 
 
@@ -608,7 +611,7 @@ def test_meldung_ist_im_dialog_per_tastatur_erreichbar_und_wird_angesagt(api, op
     expect(page.locator(undo)).to_be_focused()
     page.wait_for_timeout(7300)
     page.keyboard.press("Enter")
-    page.wait_for_timeout(300)
+    settle(page, 300)
     assert api.story(story)["status"] == "todo"
     expect(page.locator("#toast")).to_be_hidden()
 

@@ -1,5 +1,5 @@
 import pytest
-from conftest import PASSWORD, WIDE, iso, type_date
+from conftest import PASSWORD, WIDE, iso, settle, type_date
 from playwright.sync_api import expect
 
 PHONE = {"width": 390, "height": 844}
@@ -51,7 +51,7 @@ def test_ungueltige_story_points_zeigen_den_fehler_am_feld(api, open_page, wrong
     page.keyboard.press("Enter")
     expect(message).to_be_hidden()
     assert points.get_attribute("aria-invalid") is None
-    page.wait_for_timeout(200)
+    settle(page, 200)
     assert (sent, api.story(story)["points"]) == ([{"points": 8}], 8)
 
 
@@ -62,7 +62,7 @@ def test_grenzen_der_story_points(api, open_page, value):
     points = area.get_by_label("Story Points")
     points.fill("" if value is None else str(value))
     page.keyboard.press("Tab")
-    page.wait_for_timeout(200)
+    settle(page, 200)
     assert points.get_attribute("aria-invalid") is None
     assert api.story(story)["points"] == value
 
@@ -98,7 +98,7 @@ def test_ungueltiges_datum_zeigt_den_fehler_am_feld(api, open_page, typed, messa
     assert sent == []
     due.fill("2027-01-05")
     expect(area.get_by_role("alert").filter(has_text=message)).to_be_hidden()
-    page.wait_for_timeout(200)
+    settle(page, 200)
     assert api.story(story)["due_date"] == "2027-01-05"
 
 
@@ -167,7 +167,7 @@ def test_passwort_ist_beim_absenden_wieder_verdeckt(api, open_page):
 
 def focused(page):
     """Wo der Fokus steht: Name des Elements und Titel des Eintrags, zu dem es gehört."""
-    page.wait_for_timeout(250)
+    settle(page, 250)
     return page.evaluate("""() => {
         const node = document.activeElement;
         const item = node.closest("li");
@@ -348,7 +348,7 @@ def test_maus_laesst_den_fokus_in_ruhe(api, open_page):
     stories(api, "A", "B", in_sprint=True)
     page = open_page("sprint")
     page.get_by_role("button", name="A nach In Arbeit").click()
-    page.wait_for_timeout(200)
+    settle(page, 200)
     assert page.evaluate("document.activeElement === document.body")
     page.locator(".card .title", has_text="B").click()
     page.wait_for_timeout(200)
@@ -374,7 +374,7 @@ def test_unteraufgaben_werden_neben_dem_fokus_aktuell(api, open_page):
     expect(rows.nth(1).get_by_role("checkbox")).to_have_attribute("aria-checked", "true")
     assert page.evaluate("[document.activeElement.mark, document.activeElement.selectionStart]") == [1, 3]
     page.keyboard.press("Tab")
-    page.wait_for_timeout(200)
+    settle(page, 200)
     assert "b, noch nicht fertig" in [sub["title"] for sub in api.state()["subtasks"]]
 
 
@@ -491,7 +491,7 @@ def test_zurueck_speichert_die_story_auf_dem_handy(api, open_page):
     type_date(page, "050127")
     page.go_back()
     expect(dialog).to_have_count(0)
-    page.wait_for_timeout(300)
+    settle(page, 300)
     assert view(page) == "/backlog"
     assert (api.story(story)["notes"], api.story(story)["due_date"]) == ("Eine halbe Stunde getippt", "2027-01-05")
 
