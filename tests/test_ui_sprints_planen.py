@@ -162,6 +162,18 @@ def test_sprint_in_der_story_waehlen(api, plan, open_page, size):
         expect(titles(page, "Nächster")).to_have_text(["N1", "N2", "N3"])
 
 
+def test_sprint_in_der_eigenen_ansicht_waehlen(api, plan, open_page):
+    page = open_page(f"story/{plan['B2']}")
+    choice = page.locator("#main > .detail").get_by_label(SPRINT_CHOICE)
+    choice.select_option("Übernächster")
+    expect(page.locator("#toast")).to_contain_text("ist jetzt in „Übernächster“")
+    expect(choice).to_have_value(str(plan["later"]))
+    assert sprint_of(api, "B2") == plan["later"]
+    page.locator(UNDO).click()
+    expect(choice).to_have_value("")
+    assert sprint_of(api, "B2") is None
+
+
 def test_auswahl_springt_nach_einem_fehler_zurueck(api, plan, open_page):
     page = open_page("backlog")
     titles(page, "Epic").first.click()
