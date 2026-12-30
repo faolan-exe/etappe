@@ -104,7 +104,9 @@ function epicBox(stories) {
   })));
 }
 
-const closedSprints = () => state.sprints.filter((sprint) => sprint.state === "closed");
+// Zuletzt abgeschlossene zuerst. Geplante Sprints laufen nicht unbedingt in der Reihenfolge, in der sie angelegt wurden.
+const closedSprints = () => state.sprints.filter((sprint) => sprint.state === "closed")
+  .sort((a, b) => b.closed_at.localeCompare(a.closed_at) || b.start_date.localeCompare(a.start_date) || b.id - a.id);
 
 function historyBox() {
   const past = closedSprints();
@@ -121,7 +123,7 @@ function loadBox(stories) {
   const average = recent.reduce((sum, sprint) => sum + sprint.done_count, 0) / recent.length;
   const missing = stories.filter((story) => story.points === null).length;
   return box("Sprint-Umfang",
-    h("p", { class: "figure" }, h("b", null, String(stories.length)), stories.length === 1 ? " Story geplant" : " Stories geplant"),
+    h("p", { class: "figure" }, h("b", null, String(stories.length)), stories.length === 1 ? " Story im laufenden Sprint" : " Stories im laufenden Sprint"),
     recent.length > 0 && h("p", { class: "muted small" }, recent.length === 1
       ? `Im letzten Sprint wurden ${recent[0].done_count} fertig.`
       : `In den letzten ${recent.length} Sprints wurden im Schnitt ${average.toLocaleString("de-DE", { maximumFractionDigits: 1 })} fertig.`),

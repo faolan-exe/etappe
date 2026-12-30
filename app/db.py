@@ -99,6 +99,27 @@ MIGRATIONS = [
         SELECT c.id FROM board_columns c WHERE c.user_id = stories.user_id AND c.category = stories.status);
     CREATE INDEX stories_column ON stories(column_id);
     """,
+    # Eine CHECK-Bedingung lässt sich in SQLite nur durch Neuaufbau der Tabelle ändern. Die Verweise aus stories
+    # überstehen das, weil migrate() die Fremdschlüssel solange abschaltet.
+    """
+    CREATE TABLE sprints_new (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        goal TEXT NOT NULL DEFAULT '',
+        start_date TEXT NOT NULL,
+        end_date TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('planned','active','closed')),
+        done_count INTEGER,
+        total_count INTEGER,
+        closed_at TEXT
+    );
+    INSERT INTO sprints_new (id, user_id, name, goal, start_date, end_date, state, done_count, total_count, closed_at)
+        SELECT id, user_id, name, goal, start_date, end_date, state, done_count, total_count, closed_at FROM sprints;
+    DROP TABLE sprints;
+    ALTER TABLE sprints_new RENAME TO sprints;
+    CREATE UNIQUE INDEX one_active_sprint ON sprints(user_id) WHERE state = 'active';
+    """,
 ]
 
 DEFAULT_COLUMNS = (("To do", "todo"), ("In Arbeit", "doing"), ("Fertig", "done"))
@@ -140,6 +161,7 @@ def migrate():
     db = connect()
     try:
         enable_wal(db)
+        db.execute("PRAGMA foreign_keys = OFF")  # sonst leert DROP TABLE die Verweise auf eine neu aufgebaute Tabelle
         db.autocommit = True  # sonst schließt executescript die offene Transaktion und gibt die Sperre frei
         while schema_version(db) < len(MIGRATIONS):
             db.execute("BEGIN IMMEDIATE")

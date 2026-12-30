@@ -16,6 +16,8 @@ UNKNOWN = [2**63 - 1, -2**63, 0, -1, *HUGE]
     ("DELETE", "subtasks/{}", None),
     ("DELETE", "columns/{}", {"move_to": 1}),
     ("POST", "sprints/{}/close", {}),
+    ("POST", "sprints/{}/start", {}),
+    ("DELETE", "sprints/{}", None),
 ])
 def test_unbekannte_id_im_pfad(api, method, path, data, item_id):
     api.call(method, path.format(item_id), data, expect=404)
@@ -31,6 +33,9 @@ def test_unbekannte_id_im_body(api, item_id):
         ("POST", "stories", {"title": "x", "epic_id": epic, "column_id": item_id}),
         ("PATCH", f"stories/{story}", {"epic_id": item_id}),
         ("PATCH", f"stories/{story}", {"column_id": item_id}),
+        ("POST", "stories", {"title": "x", "epic_id": epic, "sprint_id": item_id}),
+        ("PATCH", f"stories/{story}", {"sprint_id": item_id}),
+        ("POST", "order", {"kind": "board", "ids": [story], "moved": story, "sprint_id": item_id}),
         ("POST", "subtasks", {"title": "x", "story_id": item_id}),
         ("DELETE", f"columns/{api.columns()['In Arbeit']['id']}", {"move_to": item_id}),
         ("POST", "order", {"kind": "board", "ids": [story], "moved": story, "column_id": item_id}),

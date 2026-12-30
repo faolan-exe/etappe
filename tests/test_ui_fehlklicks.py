@@ -241,8 +241,9 @@ def dialog_cases():
         return "Epic anlegen", "**/api/epics"
 
     def plan(page):
-        page.goto(page.url.split("#")[0] + "#/sprint")
-        page.get_by_role("button", name="Sprint planen").click()
+        page.goto(page.url.split("#")[0] + "#/backlog")
+        page.get_by_role("button", name="Sprint anlegen").click()
+        page.locator("dialog input").first.fill("Neu")
         return "Sprint anlegen", "**/api/sprints"
 
     return [story, column, epic, plan]
@@ -259,7 +260,7 @@ def test_formular_ist_waehrend_der_anfrage_gesperrt(api, open_page, fill, enter)
         page.locator("dialog input").first.press("Enter")
         page.keyboard.press("Enter")
     else:
-        page.get_by_role("button", name=label).dblclick()
+        page.locator("dialog").get_by_role("button", name=label).dblclick()
         page.wait_for_timeout(100)
     expect(page.locator("dialog")).to_have_count(0)
     assert sent == ["POST"]
@@ -275,7 +276,7 @@ def test_formular_ist_nach_einem_fehler_wieder_frei(api, open_page, fill):
     expect(page.locator("#toast")).to_contain_text("nicht erreichbar")
     expect(page.locator("dialog input").first).to_be_focused()
     page.unroute(path)
-    page.get_by_role("button", name=label).click()
+    page.locator("dialog").get_by_role("button", name=label).click()
     expect(page.locator("dialog")).to_have_count(0)
 
 

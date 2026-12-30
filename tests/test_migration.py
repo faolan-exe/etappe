@@ -15,6 +15,8 @@ def old_database(folder, version):
     connection.executescript(";".join(db.MIGRATIONS[:version]) + f";PRAGMA user_version = {version};")
     if version:
         connection.execute("INSERT INTO users (id, username, password_hash) VALUES (1, 'u', '')")
+    if version > 1:
+        db.add_default_columns(connection, 1)
     connection.commit()
     return connection
 
@@ -40,6 +42,46 @@ def test_existing_stories_keep_their_status(tmp_path, monkeypatch):
     connection.close()
     assert len(found) == 6
     assert all(row["owner"] == row["user_id"] and row["status"] == row["category"] for row in found)
+
+
+def test_geplante_sprints_behalten_alle_zuordnungen(tmp_path, monkeypatch):
+    """Der Neuaufbau von sprints darf weder Sprints noch die Verweise aus stories verlieren."""
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "etappe.db")
+    old = old_database(tmp_path, 2)
+    old.execute("INSERT INTO users (id, username, password_hash) VALUES (2, 'v', '')")
+    db.add_default_columns(old, 2)
+    old.executemany("INSERT INTO epics (id, user_id, title) VALUES (?, ?, 'E')", [(1, 1), (2, 2)])
+    old.executemany(
+        "INSERT INTO sprints (id, user_id, name, goal, start_date, end_date, state, done_count, total_count, "
+        "closed_at) VALUES (?, ?, ?, 'Ziel', '2026-01-01', '2026-01-14', ?, ?, ?, ?)",
+        [(3, 1, "Alt", "closed", 1, 2, "2026-01-14"), (5, 1, "Jetzt", "active", None, None, None),
+         (9, 2, "Fremd", "active", None, None, None)])
+    old.executemany("INSERT INTO stories (id, user_id, epic_id, sprint_id, column_id, title) "
+                    "VALUES (?, ?, ?, ?, ?, 'S')",
+                    [(1, 1, 1, 3, 1), (2, 1, 1, 5, 1), (3, 1, 1, None, 2), (4, 2, 2, 9, 4)])
+    old.execute("INSERT INTO subtasks (user_id, story_id, title) VALUES (1, 2, 'U')")
+    old.commit()
+    tables = ("users", "epics", "sprints", "stories", "subtasks", "board_columns")
+    before = {table: old.execute(f"SELECT * FROM {table} ORDER BY id").fetchall() for table in tables}
+    old.close()
+    db.migrate()
+    connection = db.connect()
+    after = {table: [tuple(row) for row in connection.execute(f"SELECT * FROM {table} ORDER BY id")]
+             for table in tables}
+    assert after == before
+    assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+    insert = "INSERT INTO sprints (user_id, name, start_date, end_date, state) VALUES (1, 'N', '2026-02-01', '', ?)"
+    for _ in range(2):
+        connection.execute(insert, ("planned",))
+    for state, reason in (("active", "UNIQUE"), ("quatsch", "CHECK")):
+        with pytest.raises(sqlite3.IntegrityError, match=reason):
+            connection.execute(insert, (state,))
+    # Der Fremdschlüssel zeigt auf die neue Tabelle und räumt weiter auf
+    connection.execute("DELETE FROM sprints WHERE id = 5")
+    left = connection.execute("SELECT sprint_id FROM stories ORDER BY id")
+    assert [row["sprint_id"] for row in left] == [3, None, None, 9]
+    connection.close()
 
 
 @pytest.mark.parametrize("version", range(len(db.MIGRATIONS)))

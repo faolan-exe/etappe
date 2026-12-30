@@ -340,8 +340,17 @@ def detail_fields(data):
     return fields
 
 
-def sprint_target(wanted):
-    if not boolean(wanted):
+def sprint_target(data):
+    """sprint_id nennt den laufenden oder einen geplanten Sprint, None das Backlog. in_sprint meint den laufenden.
+    Nur unter der Schreibsperre aufrufen, sonst kann der Sprint bis zum Speichern abgeschlossen oder gelöscht sein."""
+    if "sprint_id" in data:
+        if data["sprint_id"] is None:
+            return None
+        sprint = owned("sprints", data["sprint_id"])
+        if sprint["state"] == "closed":
+            raise ValueError("Ein abgeschlossener Sprint nimmt keine Stories mehr an.")
+        return sprint["id"]
+    if not boolean(data.get("in_sprint", False)):
         return None
     sprint = active_sprint()
     if sprint is None:
@@ -355,10 +364,11 @@ def create_story():
     epic = owned("epics", data.get("epic_id"))
     column = owned("board_columns", data["column_id"]) if "column_id" in data else first_column()
     move_fields(data, None)
+    g.db.execute("BEGIN IMMEDIATE")
     with g.db:
         new_id = insert("stories", {
             "epic_id": epic["id"],
-            "sprint_id": sprint_target(data.get("in_sprint", False)),
+            "sprint_id": sprint_target(data),
             "title": text(data, "title", 300, True),
             "notes": text(data, "notes", 10000),
             "position": next_position("stories"),
@@ -385,10 +395,11 @@ def update_story(item_id):
     if moved:
         fields.update(moved)
         fields["board_position"] = next_position("stories", "board_position")
-    if "in_sprint" in data:
-        fields["sprint_id"] = sprint_target(data["in_sprint"])
-        fields["board_position"] = next_position("stories", "board_position")
+    g.db.execute("BEGIN IMMEDIATE")
     with g.db:
+        if "sprint_id" in data or "in_sprint" in data:
+            fields["sprint_id"] = sprint_target(data)
+            fields["board_position"] = next_position("stories", "board_position")
         change("stories", item_id, fields)
     return result()
 
@@ -470,10 +481,11 @@ def order():
         moved = owned(table, data["moved"])
         if table == "epics" and "status" in data:
             fields["status"] = choice(data["status"], EPIC_STATUS)
-        if table == "stories" and "in_sprint" in data:
-            fields["sprint_id"] = sprint_target(data["in_sprint"])
     fields.update(move_fields(data, moved if table == "stories" else None))
+    g.db.execute("BEGIN IMMEDIATE")
     with g.db:
+        if moved and table == "stories" and ("sprint_id" in data or "in_sprint" in data):
+            fields["sprint_id"] = sprint_target(data)
         for name, ids in orders.items():
             for position, item_id in enumerate(ids, start=1):
                 if number(item_id) in known:
@@ -564,8 +576,11 @@ def sprint_fields(data):
 
 @app.post("/api/sprints")
 def create_sprint():
-    fields = sprint_fields(body())
-    if active_sprint():
+    data = body()
+    fields = sprint_fields(data)
+    if boolean(data.get("planned", False)):
+        fields["state"] = "planned"
+    elif active_sprint():
         raise ValueError("Es läuft schon ein Sprint.")
     with g.db:
         try:
@@ -586,23 +601,59 @@ def update_sprint(item_id):
     return result()
 
 
+@app.delete("/api/sprints/<int:item_id>")
+def delete_sprint(item_id):
+    """Die Stories fallen über ON DELETE SET NULL zurück ins Backlog."""
+    g.db.execute("BEGIN IMMEDIATE")
+    with g.db:
+        if owned("sprints", item_id)["state"] != "planned":
+            raise ValueError("Nur geplante Sprints lassen sich löschen.")
+        g.db.execute("DELETE FROM sprints WHERE id = ? AND user_id = ?", (item_id, g.user["id"]))
+    return result()
+
+
+@app.post("/api/sprints/<int:item_id>/start")
+def start_sprint(item_id):
+    owned("sprints", item_id)
+    fields = sprint_fields(body())
+    g.db.execute("BEGIN IMMEDIATE")
+    with g.db:
+        if owned("sprints", item_id)["state"] != "planned":
+            raise ValueError("Nur geplante Sprints lassen sich starten.")
+        if active_sprint():
+            raise ValueError("Es läuft schon ein Sprint. Schließ ihn zuerst ab.")
+        change("sprints", item_id, {**fields, "state": "active"})
+    return result()
+
+
 @app.post("/api/sprints/<int:item_id>/close")
 def close_sprint(item_id):
+    """Offene Stories gehen mit move_to in einen geplanten Sprint, mit next und carry in einen neuen, der sofort läuft,
+    sonst ins Backlog."""
     data = body()
     following = sprint_fields(data["next"]) if isinstance(data.get("next"), dict) else None
     carry = boolean(data.get("carry", False))
     if carry and following is None:
         raise ValueError("Für die Übernahme fehlt der nächste Sprint.")
+    move_to = data.get("move_to")
+    if move_to is not None and following:
+        raise ValueError("Offene Stories können nur in einen Sprint.")
     g.db.execute("BEGIN IMMEDIATE")
     with g.db:
         if owned("sprints", item_id)["state"] != "active":
             raise ValueError("Der Sprint ist schon abgeschlossen.")
+        if move_to is not None and owned("sprints", move_to)["state"] != "planned":
+            raise ValueError("Offene Stories können nur in einen geplanten Sprint.")
         counts = g.db.execute(
             "SELECT count(*) AS total, coalesce(sum(status = 'done'), 0) AS done FROM stories WHERE sprint_id = ?",
             (item_id,)).fetchone()
         change("sprints", item_id, {"state": "closed", "closed_at": date.today().isoformat(),
                                     "done_count": counts["done"], "total_count": counts["total"]})
         next_id = insert("sprints", following) if following else None
+        if move_to is not None:  # hinter die schon eingeplanten
+            for story in g.db.execute("SELECT id FROM stories WHERE sprint_id = ? AND user_id = ? AND status != 'done' "
+                                      "ORDER BY board_position, id", (item_id, g.user["id"])).fetchall():
+                change("stories", story["id"], {"board_position": next_position("stories", "board_position")})
         g.db.execute("UPDATE stories SET sprint_id = ? WHERE sprint_id = ? AND status != 'done'",
-                     (next_id if carry else None, item_id))
+                     (next_id if carry else move_to, item_id))
     return result()

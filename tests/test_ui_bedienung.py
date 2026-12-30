@@ -745,6 +745,9 @@ def crowded(api):
     api.call("POST", "sprints", {"name": LONG, "goal": LONG, "start_date": "2025-12-20", "end_date": "2026-01-05"})
     api.call("POST", f"sprints/{api.state()['sprints'][0]['id']}/close", {})
     api.call("POST", "sprints", {"name": LONG, "goal": LONG * 2, "start_date": iso(-3), "end_date": iso(400)})
+    api.call("POST", "sprints", {"name": LONG, "goal": LONG, "start_date": iso(401), "end_date": iso(800),
+                                 "planned": True})
+    planned = api.state()["sprints"][0]["id"]
     for column in api.state()["columns"]:
         api.call("PATCH", f"columns/{column['id']}", {"name": LONG[:40], "wip_limit": 1})
     for status in ("focus", "paused", "done", "backlog"):
@@ -756,6 +759,7 @@ def crowded(api):
                 "points": 100, "priority": 1, "due_date": "2025-12-01" if in_sprint else "2099-12-31"})["id"]
             for title in (LONG, "kurz"):
                 api.call("POST", "subtasks", {"story_id": story, "title": title})
+    api.new_story(title=LONG * 2, sprint_id=planned)
     return api
 
 
@@ -791,12 +795,13 @@ def test_lange_woerter_in_den_dialogen(crowded, open_page):
     page = open_page(f"epic/{crowded.state()['epics'][0]['id']}", {"width": 320, "height": 700})
     for call in ("openStory(state.stories[0].id)", "captureSheet()", "epicSheet()", "epicSheet(state.epics[0])",
                  "columnSheet(state.columns[0])", "deleteColumnSheet(state.columns[0])", "sprintSheet(activeSprint())",
+                 "sprintSheet(plannedSprints()[0], true)", "deleteSprintSheet(plannedSprints()[0])",
                  "closeSheet(activeSprint())", "helpSheet()", "searchSheet()",
                  "confirmSheet('Löschen?', state.epics[0].title, 'Weg', () => null)"):
         page.evaluate(f"{{ {call}; }}")
         dialog = page.locator("dialog")
         if call.startswith("closeSheet"):
-            dialog.get_by_role("button", name="Nächster Sprint").click()
+            dialog.get_by_label("Wohin mit den").select_option("next")
         if call.startswith("searchSheet"):
             page.keyboard.type("donau")
             expect(dialog.locator(".hits li").nth(5)).to_be_visible()

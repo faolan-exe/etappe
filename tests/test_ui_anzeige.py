@@ -253,13 +253,13 @@ def test_jahr_mit_zwei_ziffern_in_den_dialogen(api, open_page):
     page.keyboard.press("Enter")
     expect(page.locator("dialog")).to_have_count(0)
     assert by_title(api, "Neu")["due_date"] == "2027-01-05"
-    page.get_by_role("button", name="Sprint planen").click()
+    page.get_by_role("button", name="Sprint starten").click()
     start, end = (page.get_by_label(name, exact=True) for name in ("Start", "Ende"))
     start.focus()
     type_date(page, "050127")
     page.get_by_label("Name", exact=True).focus()
     assert (start.input_value(), end.input_value()) == ("2027-01-05", "2027-01-18")
-    page.get_by_role("button", name="Sprint anlegen").click()
+    page.locator("dialog").get_by_role("button", name="Sprint starten").click()
     expect(page.locator("dialog")).to_have_count(0)
     assert api.state()["sprints"][0]["start_date"] == "2027-01-05"
 
