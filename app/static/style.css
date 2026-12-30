@@ -217,12 +217,22 @@ form.quick-add{display:grid;gap:6px;margin-top:6px;padding:8px;border-radius:4px
 .ideal-key::before{content:"";display:inline-block;width:18px;margin-right:6px;border-top:2px dashed var(--muted);vertical-align:middle}
 
 /* Story-Ansicht */
-.detail{display:grid;gap:16px}
-.detail>*{min-width:0}
+.detail,.part{display:grid;gap:16px}
+.part,.part>*{min-width:0}
+.top .key a{display:inline-flex;align-items:center;gap:5px;min-height:34px;color:var(--accent);text-decoration:none}
+.top .key a:hover{text-decoration:underline}
 .top{display:flex;align-items:center;justify-content:space-between}
 textarea.big{min-height:0;padding:6px 8px;margin:0 -8px;width:calc(100% + 16px);border-color:transparent;background:none;font-size:20px;font-weight:600;line-height:1.3;resize:none;field-sizing:content}
 textarea.big:hover{background:var(--sunken)}
 .detail .lozenge{max-width:100%;padding:4px 12px}
+/* Als eigene Ansicht zwei Spalten, sobald der Platz neben Navigation und Leiste reicht */
+main>.detail{display:flex;flex-wrap:wrap;align-items:flex-start;gap:16px 28px;max-width:1100px}
+main>.detail .part{flex:999 1 340px}
+main>.detail .part+.part{flex:1 1 320px}
+main>.detail textarea:not(.big){min-height:180px;field-sizing:content}
+.head .epic-tag{padding:6px 10px}
+h1.key{display:flex;gap:8px;margin-top:6px;color:var(--ink);font-size:24px;font-weight:600}
+h1.key svg{width:22px;height:22px;padding:3px}
 .fields{display:grid;gap:6px;padding:12px;border:1px solid var(--line);border-radius:6px}
 .field{display:grid;grid-template-columns:110px 1fr;align-items:center;gap:8px;min-height:40px}
 .field input[type=checkbox]{justify-self:start}

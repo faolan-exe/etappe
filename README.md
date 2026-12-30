@@ -17,7 +17,7 @@ Danach http://IP-DES-SERVERS:8080 öffnen. Es gibt kein Standardpasswort und kei
 ## Bedienung
 
 - Das Sprint-Board hat eigene Spalten. Jede gehört zu einer Kategorie (offen, in Arbeit, fertig) und kann ein Limit haben, das nur warnt. Anlegen über „Spalte“, ändern über die drei Punkte, umsortieren durch Ziehen am Spaltennamen. Alle Spalten stehen auch unter „Mehr“.
-- Stories haben Priorität, Story Points und ein Fälligkeitsdatum. In breiten Fenstern öffnen sie sich rechts neben dem Board, sonst als Dialog.
+- Stories haben Priorität, Story Points und ein Fälligkeitsdatum. In breiten Fenstern öffnen sie sich rechts neben dem Board, sonst als Dialog. Ein Klick auf den Schlüssel oben in der rechten Leiste (zum Beispiel ET-17) zeigt die Story als eigene, verlinkbare Ansicht.
 - Im Backlog zieht man Stories in einen Sprint, zwischen Sprints und zurück. Ohne Ziehen geht es über die Auswahl „Sprint“ in der Story.
 - „Sprint anlegen“ im Backlog plant kommende Sprints, auch während einer läuft. Gestartet wird von Hand, sobald der laufende abgeschlossen ist. Dessen offene Stories gehen auf Wunsch in den nächsten.
 - Verschobene Stories lassen sich über die Meldung unten zurückholen.

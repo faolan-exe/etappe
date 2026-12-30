@@ -6,7 +6,7 @@ function insights(route) {
   const sprint = activeSprint();
   const planned = sprint ? sprintStories(sprint) : [];
   const epic = route.match(/^epic\/(\d+)$/);
-  if (route === "settings") return [];
+  if (route === "settings" || /^story\/\d+$/.test(route)) return [];
   if (epic) {
     const stories = storiesOf(Number(epic[1]));
     return [progressBox("Fortschritt", stories), dueBox(stories), recentBox(stories)].filter(Boolean);
