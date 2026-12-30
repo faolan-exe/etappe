@@ -101,6 +101,19 @@ def type_date(page, digits):
     page.keyboard.type((month + day if month_first else day + month) + year, delay=30)
 
 
+def settle(page, pause):
+    """Wartet die Pause ab und dann, bis alle Schreibzugriffe durch sind und neu gezeichnet ist. Eine feste Pause allein
+    reicht auf langsamen Rechnern nicht."""
+    page.wait_for_timeout(pause)
+    page.evaluate("""async () => {
+        for (let seen; seen !== queue;) {
+            seen = queue;
+            await seen;
+            await new Promise((done) => setTimeout(done));
+        }
+    }""")
+
+
 @pytest.fixture(scope="session")
 def server():
     http = make_server("127.0.0.1", 0, main.app, threaded=True)
