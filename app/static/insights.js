@@ -8,6 +8,7 @@ function insights(route) {
   const work = workItems(planned);
   const epic = route.match(/^epic\/(\d+)$/);
   if (route === "settings" || /^story\/\d+$/.test(route)) return [];
+  if (/^sprint\/\d+$/.test(route)) return [historyBox()].filter(Boolean);
   if (epic) {
     const stories = storiesOf(Number(epic[1]));
     return [progressBox("Fortschritt", stories), dueBox(stories), recentBox(stories)].filter(Boolean);
@@ -121,14 +122,16 @@ function epicBox(stories) {
 const closedSprints = () => state.sprints.filter((sprint) => sprint.state === "closed")
   .sort((a, b) => b.closed_at.localeCompare(a.closed_at) || b.start_date.localeCompare(a.start_date) || b.id - a.id);
 
+const sprintLink = (sprint) => h("a", { href: `#/sprint/${sprint.id}` }, sprint.name);
+
 function historyBox() {
   const past = closedSprints();
   if (!past.length) return null;
   return box("Frühere Sprints", h("ul", { class: "shares" }, past.slice(0, 8).map((sprint) =>
-    shareRow([sprint.name, h("span", { class: "muted small" }, ` ${spanDates(sprint).join(" bis ")}`)],
+    shareRow([sprintLink(sprint), h("span", { class: "muted small" }, ` ${spanDates(sprint).join(" bis ")}`)],
       sprint.done_count, sprint.total_count, { title: sprint.goal || null }))),
   past.length > 8 && h("details", null, h("summary", { class: "small" }, `${past.length - 8} ältere`),
-    h("ul", { class: "shares" }, past.slice(8).map((sprint) => shareRow(sprint.name, sprint.done_count, sprint.total_count)))));
+    h("ul", { class: "shares" }, past.slice(8).map((sprint) => shareRow(sprintLink(sprint), sprint.done_count, sprint.total_count)))));
 }
 
 function loadBox(stories) {

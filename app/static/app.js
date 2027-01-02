@@ -770,8 +770,8 @@ function storyRow(story, options = {}) {
       options.epic && h("span", { class: "epic-tag" }, epic.title),
       options.showSprint && sprint && h("span", { class: "badge" }, sprint.state === "active" ? "Im Sprint" : sprint.name),
       storyFacts(story),
-      statusSelect(story, "row"),
-      (sprint || (target && story.status !== "done")) && h("button", {
+      options.fixed ? h("span", { class: `badge ${story.status}`, title: "Status" }, columnOf(story).name) : statusSelect(story, "row"),
+      !options.fixed && (sprint || (target && story.status !== "done")) && h("button", {
         class: "mini", type: "button", title: sprint ? "Aus dem Sprint nehmen" : goal.replace("i", "I"),
         "aria-label": sprint ? `${story.title} aus dem Sprint nehmen` : `${story.title} ${goal}`,
         onclick: once(() => moveStory(story, { sprint_id: sprint ? null : target.id })),
@@ -1109,6 +1109,31 @@ function sprintView() {
         h("button", { class: "chip", type: "button", onclick: () => columnSheet() }, icon("plus"), "Spalte"))),
     stories.length > 0 && !stories.some(matches) && filterNote(),
     boardView(stories),
+  ];
+}
+
+// Nur abgeschlossene Sprints, und nur zum Ansehen. Das Ergebnis ist das beim Abschluss gespeicherte, die Liste der heutige Stand.
+function closedSprintView(id) {
+  const sprint = state.sprints.find((item) => item.id === id);
+  if (sprint?.state !== "closed") {
+    // Wie in epicView
+    if (!guarded()) location.replace({ active: "#/sprint", planned: "#/backlog" }[sprint?.state] || "#/");
+    return [];
+  }
+  const stories = sprintStories(sprint);
+  const total = sprint.total_count;
+  const gone = total - stories.length;
+  return [
+    h("div", { class: "head" },
+      h("a", { class: "icon", href: "#/sprint", "aria-label": "Zur Sprint-Ansicht" }, icon("back")),
+      h("div", null, h("h1", null, sprint.name),
+        h("p", { class: "muted" }, `${spanDates(sprint).join(" bis ")}, abgeschlossen am ${shortDate(sprint.closed_at)}`),
+        sprint.goal && h("p", { class: "goal" }, sprint.goal),
+        h("p", { class: "result" }, total ? `${sprint.done_count} von ${plural(total, "Story", "Stories")} fertig` : "Beim Abschluss lagen keine Stories darin."))),
+    gone > 0 && h("p", { class: "note" }, gone === 1
+      ? "1 Story steht nicht mehr hier. Sie war beim Abschluss noch offen oder wurde später verschoben oder gelöscht."
+      : `${gone} Stories stehen nicht mehr hier. Sie waren beim Abschluss noch offen oder wurden später verschoben oder gelöscht.`),
+    stories.length > 0 && h("ul", { class: "list", "aria-label": "Stories" }, stories.map((story) => storyRow(story, { epic: true, fixed: true }))),
   ];
 }
 
@@ -1835,7 +1860,7 @@ function navigation(route) {
   const epics = ["focus", "backlog"].flatMap((status) => state.epics.filter((epic) => epic.status === status));
   return [
     link("#/", "Übersicht", "home", route === ""),
-    link("#/sprint", "Sprint", "sprint", route === "sprint"),
+    link("#/sprint", "Sprint", "sprint", /^sprint(\/\d+)?$/.test(route)),
     h("button", { class: "add", type: "button", "aria-label": "Neue Story", onclick: captureSheet }, icon("plus")),
     link("#/backlog", "Backlog", "backlog", route === "backlog"),
     link("#/settings", "Mehr", "settings", route === "settings"),
@@ -1875,9 +1900,11 @@ function render() {
   leaveDetail(route);
   const epic = route.match(/^epic\/(\d+)$/);
   const story = route.match(/^story\/(\d+)$/);
+  const closed = route.match(/^sprint\/(\d+)$/);
   turnPage(story && Number(story[1]));
   const views = { sprint: sprintView, backlog: backlogView, settings: settingsView };
-  const content = epic ? epicView(Number(epic[1])) : story ? storyView(Number(story[1])) : (views[route] || homeView)();
+  const content = epic ? epicView(Number(epic[1])) : story ? storyView(Number(story[1]))
+    : closed ? closedSprintView(Number(closed[1])) : (views[route] || homeView)();
   if (!document.getElementById("main")) {
     root.replaceChildren(h("div", { class: "shell", id: "shell" }, topbar(),
       h("nav", { class: "nav", id: "nav", "aria-label": "Hauptmenü" }), h("main", { id: "main" }), h("aside", { id: "aside", "aria-label": "Infoleiste" })));
