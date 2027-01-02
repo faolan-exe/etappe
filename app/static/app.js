@@ -283,7 +283,9 @@ async function api(method, path, data) {
   }
   const result = await response.json().catch(() => ({}));
   if (response.status === 401 && path !== "login" && started === session) expire();
-  if (!response.ok) throw Object.assign(new Error(result.error || "Das hat nicht geklappt."), { status: response.status });
+  // Ein Reverse Proxy mit eigener Grenze antwortet ohne error
+  const problem = result.error || (response.status === 413 ? "Die Datei ist zu groß für den Server oder den Proxy davor." : "Das hat nicht geklappt.");
+  if (!response.ok) throw Object.assign(new Error(problem), { status: response.status });
   return result;
 }
 
@@ -313,8 +315,10 @@ function forget() {
   hideToast();
   drafts = new Map();
   parked = [];
-  reopen = detail = page = addingTo = owner = null;
+  reopen = detail = page = addingTo = lastEpic = owner = null;
   refreshSheets.clear();
+  openGroups.clear();
+  openWhileFiltering.clear();
   Object.assign(filters, NO_FILTER);
   document.querySelectorAll("dialog").forEach((dialog) => dialog.remove());
   tieHistory();
@@ -1227,6 +1231,42 @@ function backlogView() {
       h("p", { class: "muted" }, "Neue Stories legst du mit dem Plus an.")));
 }
 
+// Liest eine Exportdatei und ersetzt damit nach Rückfrage alles. Genau geprüft wird sie erst auf dem Server.
+async function importFile(file) {
+  if (file.size > 16 * 1024 * 1024) {
+    toast("Die Datei ist zu groß. Höchstens 16 MB.");
+    return;
+  }
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch {
+    toast("Die Datei ist beschädigt oder kein JSON.");
+    return;
+  }
+  if (!["epics", "stories", "sprints"].every((name) => Array.isArray(data?.[name])) || Number.isNaN(parseDate(data.exported).getTime())) {
+    toast("Das ist keine Exportdatei von Etappe.");
+    return;
+  }
+  // Was gerade noch gespeichert wird, gilt danach nicht als ungespeichert
+  await queue;
+  if (!state) return;
+  const { epics, stories, sprints } = data;
+  confirmSheet("Alles ersetzen?", `Die Datei vom ${dateText(data.exported, true)} enthält ${plural(epics.length, "Epic", "Epics")}, ${
+    plural(stories.length, "Story", "Stories")} und ${plural(sprints.length, "Sprint", "Sprints")
+  }. Sie ersetzt alle deine Epics, Stories, Unteraufgaben, Sprints und Spalten. Vorher legt der Server ein Backup an.${
+    drafts.size ? " Dein ungespeicherter Text geht dabei verloren." : ""}`, "Alles ersetzen", async () => {
+    const result = await send("POST", "import", data, (error) => {
+      if (error) return;
+      // Alles Gemerkte hängt an IDs, unter denen jetzt etwas anderes stehen kann
+      forget();
+      owner = state.user;
+    });
+    if (result) toast(`Daten importiert${result.renumbered ? `. ${plural(result.renumbered, "Story hat eine neue ET-Nummer", "Stories haben neue ET-Nummern")}` : ""}`);
+    return result;
+  }, "Abbrechen");
+}
+
 function settingsView() {
   const current = h("input", { type: "password", autocomplete: "current-password", required: true });
   const fresh = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: "12", maxlength: "256" });
@@ -1235,11 +1275,20 @@ function settingsView() {
     fresh.type = visible ? "text" : "password";
     show.setAttribute("aria-pressed", String(visible));
   };
+  const file = h("input", {
+    type: "file", accept: ".json,application/json", hidden: true, "aria-label": "Exportdatei",
+    onchange: () => {
+      const [chosen] = file.files;
+      file.value = ""; // sonst löst dieselbe Datei beim nächsten Mal nichts aus
+      if (chosen) importFile(chosen);
+    },
+  });
   return h("div", { class: "narrow" },
     h("div", { class: "head" }, h("div", null, h("h1", null, "Einstellungen"), h("p", { class: "muted" }, `Angemeldet als ${state.user}`))),
     h("section", { class: "form" }, h("h2", null, "Daten"),
-      h("p", { class: "muted" }, "Alle Epics, Stories, Unteraufgaben und Sprints als JSON-Datei."),
-      h("div", null, h("a", { class: "btn linkbtn", href: "/api/export", download: true }, "Daten exportieren"))),
+      h("p", { class: "muted" }, "Alle Epics, Stories, Unteraufgaben, Sprints und Spalten als JSON-Datei. Ein Import ersetzt alles, was du hier hast."),
+      h("div", { class: "row" }, h("a", { class: "btn linkbtn", href: "/api/export", download: true }, "Daten exportieren"),
+        h("button", { class: "btn", type: "button", onclick: () => file.click() }, "Daten importieren"), file)),
     h("section", { class: "form" }, h("h2", null, "Board-Spalten"),
       h("ul", { class: "history" }, state.columns.map((column) => h("li", { "data-id": column.id },
         h("div", null, column.name, h("div", { class: "muted small" },

@@ -1,23 +1,21 @@
 import os
 import sqlite3
+from contextlib import closing
 from datetime import date
 from urllib.parse import urlsplit
 
 from flask import Flask, Response, g, jsonify, request
-from werkzeug.exceptions import HTTPException
+from werkzeug.exceptions import BadRequest, HTTPException, RequestEntityTooLarge
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import auth
-from db import connect, migrate
+import importer
+from checks import CATEGORIES, EPIC_STATUS, MAX_COLUMNS, PRIORITIES, boolean, choice, day, number, optional_number, text
+from db import connect, migrate, write_backup
 
 HTTPS_ONLY = os.environ.get("HTTPS_ONLY", "false").lower() == "true"
 PROXY_HOPS = int(os.environ.get("PROXY_HOPS", "0"))
-EPIC_STATUS = ("focus", "backlog", "paused", "done")
-CATEGORIES = ("todo", "doing", "done")
-PRIORITIES = range(1, 5)
-YEARS = range(2000, 2101)
-MAX_COLUMNS = 12
 PUBLIC = {"index", "static", "health", "login", "manifest"}
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
@@ -92,54 +90,6 @@ def body():
     if not isinstance(data, dict):
         raise ValueError("Ungültige Anfrage.")
     return data
-
-
-def text(data, key, limit, required=False):
-    value = data.get(key, "")
-    if not isinstance(value, str):
-        raise ValueError("Ungültiger Text.")
-    value = value.strip()
-    if required and not value:
-        raise ValueError("Bitte gib einen Titel ein.")
-    if len(value) > limit:
-        raise ValueError(f"Höchstens {limit} Zeichen.")
-    return value
-
-
-def choice(value, options):
-    if value not in options:
-        raise ValueError("Ungültige Auswahl.")
-    return value
-
-
-def number(value):
-    if type(value) is not int:
-        raise ValueError("Ungültige Zahl.")
-    return value
-
-
-def boolean(value):
-    if type(value) is not bool:
-        raise ValueError("Ungültiger Wert.")
-    return value
-
-
-def optional_number(value, low, high):
-    if value is None:
-        return None
-    if not low <= number(value) <= high:
-        raise ValueError(f"Die Zahl muss zwischen {low} und {high} liegen.")
-    return value
-
-
-def day(value, message="Ungültiges Datum."):
-    try:
-        found = date.fromisoformat(value)
-    except (TypeError, ValueError):
-        raise ValueError(message) from None
-    if found.year not in YEARS:
-        raise ValueError(f"Das Jahr muss zwischen {YEARS[0]} und {YEARS[-1]} liegen.")
-    return found.isoformat()
 
 
 def owned(table, item_id):
@@ -263,10 +213,56 @@ def state():
 
 @app.get("/api/export")
 def export():
-    content = app.json.dumps({"version": 2, "exported": date.today().isoformat(), **snapshot()},
+    content = app.json.dumps({"version": importer.VERSION, "exported": date.today().isoformat(), **snapshot()},
                              indent=2, ensure_ascii=False)
     return Response(content, mimetype="application/json", headers={
         "Content-Disposition": f"attachment; filename=etappe-{date.today().isoformat()}.json"})
+
+
+@app.post("/api/import")
+def import_data():
+    request.max_content_length = importer.MAX_BYTES
+    try:
+        data = request.get_json()
+    except RequestEntityTooLarge:
+        return jsonify(error=f"Die Datei ist zu groß. Höchstens {importer.MAX_BYTES // 1024**2} MB."), 413
+    except (BadRequest, RecursionError):
+        raise ValueError("Die Datei ist beschädigt oder kein JSON.") from None
+    tables = importer.read(data)
+    g.db.execute("BEGIN IMMEDIATE")
+    with g.db:
+        try:
+            # Eigene Verbindung: Solange g.db die Sperre hält, wartet g.db.backup() endlos
+            with closing(connect()) as reader:
+                write_backup(reader, "-import")
+        except (OSError, sqlite3.Error):
+            app.logger.exception("Backup vor dem Import gescheitert")
+            return jsonify(error="Das Backup ist gescheitert. Es wurde nichts importiert."), 500
+        renumbered = replace_all(tables)
+    return result(renumbered=renumbered)
+
+
+def replace_all(tables):
+    """Ersetzt alles, was dem Benutzer gehört, und liefert, wie viele Stories eine neue Nummer haben. IDs gelten über
+    alle Benutzer hinweg: Was inzwischen einem anderen gehört, bekommt eine neue, und die Verweise ziehen mit."""
+    for table in ("epics", "sprints", "board_columns"):  # Stories und Unteraufgaben hängen an den Epics
+        g.db.execute(f"DELETE FROM {table} WHERE user_id = ?", (g.user["id"],))
+    new_ids = {}
+    for name, entries in tables.items():
+        table = "board_columns" if name == "columns" else name
+        taken = {row["id"] for row in g.db.execute(f"SELECT id FROM {table} WHERE user_id != ?", (g.user["id"],))}
+        kept = {item_id for item_id in entries if item_id not in taken and item_id <= importer.HIGHEST}
+        new_ids[name] = {None: None}
+        # Neue IDs erst vergeben, wenn alle alten wieder ihren Platz haben
+        for item_id in sorted(entries, key=lambda item_id: (item_id not in kept, item_id)):
+            fields = {**entries[item_id], "id": item_id if item_id in kept else None}
+            for key, target in importer.LINKS[name].items():
+                fields[key] = new_ids[target][fields[key]]
+            if name == "stories":
+                column = tables["columns"][entries[item_id]["column_id"]]
+                fields.update(column_fields({**column, "id": fields["column_id"]}, fields))
+            new_ids[name][item_id] = insert(table, fields)
+    return sum(old != new for old, new in new_ids["stories"].items())
 
 
 @app.post("/api/epics")
