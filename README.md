@@ -22,6 +22,7 @@ Danach http://IP-DES-SERVERS:8080 öffnen. Es gibt kein Standardpasswort und kei
 - „Sprint anlegen“ im Backlog plant kommende Sprints, auch während einer läuft. Gestartet wird von Hand, sobald der laufende abgeschlossen ist. Dessen offene Stories gehen auf Wunsch in den nächsten.
 - Ein Klick auf einen Namen unter „Frühere Sprints“ zeigt den abgeschlossenen Sprint mit Ergebnis und Stories. In schmalen Fenstern steht der Kasten unter dem Board und unter dem Backlog.
 - In einem Epic blendet „Fertige ausblenden“ die fertigen Stories aus und wieder ein. Die Wahl gilt für alle Epics in diesem Browser.
+- „Daten exportieren“ unter „Mehr“ speichert alles als JSON-Datei, „Daten importieren“ liest sie wieder ein. Der Import ersetzt alle eigenen Epics, Stories, Unteraufgaben, Sprints und Spalten, entweder ganz oder gar nicht. ET-Nummern bleiben gleich, außer sie gehören inzwischen einem anderen Benutzer.
 - Verschobene Stories lassen sich über die Meldung unten zurückholen.
 - Tastenkürzel zeigt die Taste `?`.
 
@@ -43,6 +44,8 @@ Nach Änderungen: `docker compose up -d`
 2. In .env `HTTPS_ONLY=true` und `PROXY_HOPS=1` setzen. Bei Traefik vor Nginx Proxy Manager ist es 2.
 3. Port 8080 per Firewall nur für den Proxy freigeben. Sonst lässt sich die Absenderadresse fälschen und die Login-Sperre pro IP umgehen.
 
+Importdateien dürfen bis zu 16 MB groß sein. Viele Proxys lassen weniger durch, Nginx ohne eigene Einstellung nur 1 MB. Scheitert ein größerer Import daran, dort die Grenze anheben, bei Nginx mit `client_max_body_size 16m;`.
+
 Vor einer Freigabe ins Internet zusätzlich einen zweiten Faktor davorschalten, zum Beispiel Authelia. Die App selbst hat keinen.
 
 ## Verwaltung
@@ -53,6 +56,8 @@ Vor einer Freigabe ins Internet zusätzlich einen zweiten Faktor davorschalten, 
     docker compose logs -f
 
 Backups liegen unter /data/backups und damit im selben Volume wie die Daten. Geht das Volume verloren, sind auch sie weg. `docker compose cp` legt deshalb eine Kopie außerhalb an. Alte Backups löscht Etappe nicht von selbst.
+
+Vor jedem Import in der Oberfläche legt Etappe selbst ein Backup an, erkennbar am Namen, zum Beispiel `etappe-2027-01-02-101500-import.db`. Es enthält die Daten aller Benutzer. Scheitert es, wird nicht importiert.
 
 `docker compose down -v` löscht das Volume und damit alle Daten. Ohne `-v` bleiben sie erhalten.
 
@@ -84,6 +89,8 @@ Einrichten, Tests, Lint und Regeln stehen in [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Aufbau
 
 - app/main.py: Schnittstelle und Regeln
+- app/checks.py: Prüfungen für einzelne Werte
+- app/importer.py: Prüfung der Exportdatei beim Import
 - app/auth.py: Anmeldung, Sitzungen, Login-Sperre
 - app/db.py: Schema und Migrationen. Neue Migrationen hinten an die Liste anhängen, bestehende nicht ändern
 - app/manage.py: Befehle für Benutzer und Backup
