@@ -20,6 +20,7 @@ Danach http://IP-DES-SERVERS:8080 öffnen. Es gibt kein Standardpasswort und kei
 - Stories haben Priorität, Story Points und ein Fälligkeitsdatum. In breiten Fenstern öffnen sie sich rechts neben dem Board, sonst als Dialog. Ein Klick auf den Schlüssel oben in der rechten Leiste (zum Beispiel ET-17) zeigt die Story als eigene, verlinkbare Ansicht.
 - Im Backlog zieht man Stories in einen Sprint, zwischen Sprints und zurück. Ohne Ziehen geht es über die Auswahl „Sprint“ in der Story.
 - „Sprint anlegen“ im Backlog plant kommende Sprints, auch während einer läuft. Gestartet wird von Hand, sobald der laufende abgeschlossen ist. Dessen offene Stories gehen auf Wunsch in den nächsten.
+- In einem Epic blendet „Fertige ausblenden“ die fertigen Stories aus und wieder ein. Die Wahl gilt für alle Epics in diesem Browser.
 - Verschobene Stories lassen sich über die Meldung unten zurückholen.
 - Tastenkürzel zeigt die Taste `?`.
 
