@@ -1683,13 +1683,31 @@ function storyDetail(id, close) {
   return { node, flush: leave, refresh };
 }
 
+// Führt save aus und schließt den Dialog. Fragt vorher nach, wenn Stories der Spalte dabei ihr Fertig-Datum verlören,
+// weil sie danach zu category zählen. Die letzte fertige Spalte lehnt der Server ab, dort geht nichts verloren.
+function guardDoneDates(dialog, column, category, label, save) {
+  const finish = async () => {
+    if (!await save()) return;
+    dialog.question?.close();
+    dialog.close();
+  };
+  const lost = state.stories.filter((story) => story.column_id === column?.id && story.done_at);
+  const allowed = state.columns.some((item) => item.category === "done" && item.id !== column?.id);
+  if (category === "done" || !lost.length || !allowed) return finish();
+  const one = lost.length === 1;
+  const closed = lost.some((story) => state.sprints.some((sprint) => sprint.id === story.sprint_id && sprint.state === "closed"));
+  const past = one ? " Sie stammt aus einem abgeschlossenen Sprint." : " Das betrifft auch Stories aus abgeschlossenen Sprints.";
+  dialog.question = confirmSheet("Fertig-Datum löschen?", `${plural(lost.length, "Story verliert", "Stories verlieren")} ihr Fertig-Datum und ${
+    one ? "zählt" : "zählen"} wieder als ${category === "todo" ? "offen" : "in Arbeit"}.${closed ? past : ""}`, label, finish, "Abbrechen");
+}
+
 function columnSheet(column) {
   let category = column?.category || "doing";
   const name = h("input", { value: column?.name || "", maxlength: "40", required: true, autocomplete: "off" });
   const limit = h("input", { type: "number", min: "1", max: "99", inputmode: "numeric", placeholder: "Kein Limit", value: column?.wip_limit ?? "" });
   const place = column && state.columns.findIndex((item) => item.id === column.id) + 1;
   const position = column && selectBox(state.columns.map((_, index) => [index + 1, `${index + 1}. von links`]), place);
-  const dialog = sheet(column ? "Spalte bearbeiten" : "Neue Spalte", lockingForm(async () => {
+  const save = async () => {
     const data = { name: name.value, category, wip_limit: limit.value === "" ? null : Number(limit.value) };
     if (!await send(column ? "PATCH" : "POST", column ? `columns/${column.id}` : "columns", data)) return;
     if (column && Number(position.value) !== place) {
@@ -1697,8 +1715,10 @@ function columnSheet(column) {
       ids.splice(Number(position.value) - 1, 0, column.id);
       if (!await send("POST", "order", { kind: "columns", ids })) return;
     }
-    dialog.close();
-  },
+    return true;
+  };
+  const dialog = sheet(column ? "Spalte bearbeiten" : "Neue Spalte", lockingForm(
+    () => guardDoneDates(dialog, column, category, "Trotzdem speichern", save),
   h("label", null, "Name", name),
   h("div", { class: "form tight" }, segment(CATEGORIES, category, (value) => { category = value; }),
     h("p", { class: "muted small" }, "Bestimmt, ob Stories in dieser Spalte als offen, in Arbeit oder fertig zählen.")),
@@ -1712,8 +1732,9 @@ function deleteColumnSheet(column) {
   const count = state.stories.filter((story) => story.column_id === column.id).length;
   const others = state.columns.filter((item) => item.id !== column.id);
   const target = selectBox(others.map((item) => [item.id, item.name]), (others.find((item) => item.category === column.category) || others[0]).id);
-  const dialog = sheet("Spalte löschen?", lockingForm(async () => {
-    if (await send("DELETE", `columns/${column.id}`, { move_to: Number(target.value) })) dialog.close();
+  const dialog = sheet("Spalte löschen?", lockingForm(() => {
+    const goal = others.find((item) => item.id === Number(target.value));
+    return guardDoneDates(dialog, column, goal.category, "Spalte löschen", () => send("DELETE", `columns/${column.id}`, { move_to: goal.id }));
   },
   h("p", null, count ? `In „${column.name}“ ${count === 1 ? "liegt eine Story" : `liegen ${count} Stories`}, auch außerhalb des Sprints.` : `„${column.name}“ ist leer.`),
   count > 0 && h("label", null, "Stories verschieben nach", target),
