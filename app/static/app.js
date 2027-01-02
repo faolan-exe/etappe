@@ -564,9 +564,23 @@ function dueText(value) {
   return days < 0 ? `seit ${plural(-days, "Tag", "Tagen")}` : shortDate(value);
 }
 
+// Textgrundlage für Suche und Filter, einmal je Zustand gesammelt: Beide fragen bei jedem Tastendruck alle Stories ab
+const texts = new WeakMap();
+function textsOf(story) {
+  if (!texts.has(state)) {
+    const all = new Map(state.stories.map((item) => [item.id, { own: `${storyKey(item)} ${item.title} ${item.notes}`.toLowerCase(), subs: [] }]));
+    for (const { story_id: id, title } of state.subtasks) all.get(id)?.subs.push({ title, text: title.toLowerCase() });
+    texts.set(state, all);
+  }
+  return texts.get(state).get(story.id);
+}
+
+const inStory = (story, words) => textsOf(story).own.includes(words);
+const inSubs = (story, words) => textsOf(story).subs.find((sub) => sub.text.includes(words));
+
 function matches(story) {
   const words = filters.text.trim().toLowerCase();
-  if (words && !`${storyKey(story)} ${story.title} ${story.notes}`.toLowerCase().includes(words)) return false;
+  if (words && !inStory(story, words) && !inSubs(story, words)) return false;
   if (filters.epic && story.epic_id !== Number(filters.epic)) return false;
   if (filters.priority && story.priority !== Number(filters.priority)) return false;
   return !filters.overdue || isOverdue(story);
@@ -1733,16 +1747,20 @@ function searchSheet() {
   const draw = () => list.replaceChildren(...hits.map((hit, index) => h("li", { "data-color": (hit.epic || epicOf(hit.story.epic_id)).color },
     h("button", { type: "button", class: index === current ? "current" : "", onclick: () => open(hit) },
       hit.epic ? [h("span", { class: "epic-tag" }, "Epic"), h("span", { class: "name" }, hit.epic.title)]
-        : [h("span", { class: "key num" }, storyKey(hit.story)), h("span", { class: "name" }, hit.story.title), h("span", { class: "muted small" }, columnOf(hit.story).name)]))));
+        : [h("span", { class: "key num" }, storyKey(hit.story)), h("span", { class: "name" }, hit.story.title,
+          hit.sub && h("span", { class: "via muted small" }, `Unteraufgabe: ${hit.sub.title}`)), h("span", { class: "muted small" }, columnOf(hit.story).name)]))));
   const find = () => {
     const words = input.value.trim().toLowerCase();
-    const has = (...parts) => parts.join(" ").toLowerCase().includes(words);
+    const exact = (story) => storyKey(story).toLowerCase() === words || String(story.id) === words;
+    const openFirst = (a, b) => (a.status === "done") - (b.status === "done");
+    const others = words ? state.stories.filter((story) => !exact(story)).sort(openFirst) : [];
     current = 0;
     hits = !words ? [] : [
-      ...state.stories.filter((story) => storyKey(story).toLowerCase() === words || String(story.id) === words).map((story) => ({ story })),
-      ...state.epics.filter((epic) => has(epic.title)).map((epic) => ({ epic })),
-      ...state.stories.filter((story) => storyKey(story).toLowerCase() !== words && String(story.id) !== words && has(storyKey(story), story.title, story.notes))
-        .sort((a, b) => (a.status === "done") - (b.status === "done")).map((story) => ({ story })),
+      ...state.stories.filter(exact).map((story) => ({ story })),
+      ...state.epics.filter((epic) => epic.title.toLowerCase().includes(words)).map((epic) => ({ epic })),
+      ...others.filter((story) => inStory(story, words)).map((story) => ({ story })),
+      // Danach, damit sie in der kurzen Liste keine direkten Treffer verdrängen
+      ...others.filter((story) => !inStory(story, words)).map((story) => ({ story, sub: inSubs(story, words) })).filter((hit) => hit.sub),
     ].slice(0, 12);
     draw();
     if (words && !hits.length) list.append(h("li", { class: "muted" }, "Nichts gefunden"));
@@ -1878,6 +1896,11 @@ function render() {
   turnPage(story && Number(story[1]));
   const views = { sprint: sprintView, backlog: backlogView, settings: settingsView };
   const content = epic ? epicView(Number(epic[1])) : story ? storyView(Number(story[1])) : (views[route] || homeView)();
+  // Eine neue Ansicht braucht auch hier einen Namen, sonst heißt ihr Tab Übersicht
+  const opened = story && storyOf(Number(story[1]));
+  const names = { sprint: activeSprint()?.name || "Sprint", backlog: "Backlog", settings: "Einstellungen" };
+  const name = epic ? epicOf(Number(epic[1]))?.title : opened ? `${storyKey(opened)} ${opened.title}` : names[route];
+  document.title = `${name || "Übersicht"} – Etappe`;
   if (!document.getElementById("main")) {
     root.replaceChildren(h("div", { class: "shell", id: "shell" }, topbar(),
       h("nav", { class: "nav", id: "nav", "aria-label": "Hauptmenü" }), h("main", { id: "main" }), h("aside", { id: "aside", "aria-label": "Infoleiste" })));
@@ -1945,6 +1968,7 @@ function showLogin() {
   session += 1;
   queue = Promise.resolve();
   state = detail = page = null;
+  document.title = "Etappe";
   refreshSheets.clear();
   document.querySelectorAll("dialog").forEach((dialog) => dialog.remove());
   tieHistory();

@@ -270,6 +270,7 @@ dialog>.top{position:sticky;top:-8px;z-index:2;margin:0 -8px 10px 0;min-height:5
 .hits button:hover{background:var(--hover)}
 .hits .current{background:var(--selected)}
 .hits .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hits .via{display:block;overflow:hidden;text-overflow:ellipsis}
 .shortcuts{display:grid;gap:10px}
 .shortcuts li{display:grid;grid-template-columns:76px 1fr;align-items:center}
 .shortcuts kbd{justify-self:start}
