@@ -1,6 +1,6 @@
 # 0011: Abgeschlossene Sprints ansehen
 
-- Status: vorgeschlagen
+- Status: angenommen
 - Datum: 2027-01-02
 
 ## Kontext

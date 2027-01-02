@@ -1,6 +1,6 @@
 # 0010: Backup vor jeder Migration
 
-- Status: vorgeschlagen
+- Status: angenommen
 - Datum: 2027-01-02
 
 ## Kontext
