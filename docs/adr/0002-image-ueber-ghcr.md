@@ -1,6 +1,6 @@
 # 0002: Fertiges Image über die GitHub Container Registry
 
-- Status: vorgeschlagen
+- Status: angenommen
 - Datum: 2026-12-28
 
 ## Kontext
