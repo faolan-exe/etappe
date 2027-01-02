@@ -52,7 +52,7 @@ const openGroups = new Map();
 const openWhileFiltering = new Map();
 const NO_FILTER = { text: "", epic: "", priority: "", overdue: false };
 const filters = { ...NO_FILTER };
-const prefs = { panel: true, lanes: false, ...readPrefs() };
+const prefs = { panel: true, lanes: false, hideDone: false, ...readPrefs() };
 const wide = window.matchMedia("(min-width:900px)");
 const docked = window.matchMedia("(min-width:1200px)");
 // Getippter, noch nicht gespeicherter Text. Liegt nur im Arbeitsspeicher und gehört owner.
@@ -935,8 +935,10 @@ function epicView(id) {
     return [];
   }
   const stories = storiesOf(id);
-  const list = sortable(h("ul", { class: "list" }, stories.map((story) => storyRow(story, { subs: true, showSprint: true }))),
-    { kind: "stories", ids: idsOf(stories) });
+  const shown = prefs.hideDone ? stories.filter((story) => story.status !== "done") : stories;
+  const list = stories.length > 0 && !shown.length ? h("p", { class: "note" }, "Alle Stories sind fertig und ausgeblendet.")
+    : sortable(h("ul", { class: "list" }, shown.map((story) => storyRow(story, { subs: true, showSprint: true }))),
+      { kind: "stories", ids: idsOf(stories) });
   const input = quickInput(`quick-story/${id}`, { epic: id }, { placeholder: "Neue Story", "aria-label": "Neue Story", id: "quick-story" });
   return h("div", { "data-color": epic.color },
     h("div", { class: "head" },
@@ -949,6 +951,9 @@ function epicView(id) {
         ? `${doneCount(stories)} von ${stories.length} fertig, ${stories.length - doneCount(stories)} offen`
         : "Noch keine Stories. Für Projekte im Backlog reichen drei bis sieben grobe Schritte.")),
       epic.description && h("p", { class: "text" }, epic.description)),
+    doneCount(stories) > 0 && h("div", { class: "toolbar" }, h("button", {
+      class: "chip", type: "button", id: "hide-done", "aria-pressed": String(prefs.hideDone), onclick: () => setPref("hideDone", !prefs.hideDone),
+    }, `Fertige ausblenden (${doneCount(stories)})`)),
     list,
     h("form", {
       class: "quick",
