@@ -1496,12 +1496,14 @@ function leaveDetail(route) {
 }
 
 // Hinter die letzte der früheren Vorgängerinnen, die es noch gibt. Scheitert es, bleibt der Text als Hinweis stehen.
-async function restoreSub(storyId, title, done, earlier) {
+async function restoreSub(storyId, title, sub, earlier) {
   await queue;
   if (!state) return;
   const left = idsOf(subsOf(storyId));
   const after = earlier.filter((id) => left.includes(id)).at(-1) ?? null;
-  create(Symbol(title), { story: storyId }, "subtasks", { story_id: storyId, title, done, after });
+  create(Symbol(title), { story: storyId }, "subtasks", {
+    story_id: storyId, title, after, ...(sub.done ? { done: true, done_at: sub.done_at } : {}),
+  });
 }
 
 // Wie replaceChildren, aber an der Stelle at bleibt node im Dokument und behält so Fokus und Cursor
@@ -1579,7 +1581,7 @@ function storyDetail(id, close) {
     const result = await send("DELETE", `subtasks/${sub.id}`, undefined, (error) => {
       if (!error) dropDrafts((draft) => draft.table === "subtasks" && draft.id === sub.id);
     });
-    if (result) toast(`„${title}“ gelöscht`, () => restoreSub(id, title, Boolean(items[at].done), idsOf(items.slice(0, at))));
+    if (result) toast(`„${title}“ gelöscht`, () => restoreSub(id, title, items[at], idsOf(items.slice(0, at))));
     return result;
   };
   const drawSubs = () => {

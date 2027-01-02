@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import iso
 
 import db
 
@@ -46,6 +47,7 @@ def test_existing_stories_keep_their_status(tmp_path, monkeypatch):
 
 def test_geplante_sprints_behalten_alle_zuordnungen(tmp_path, monkeypatch):
     """Der Neuaufbau von sprints darf weder Sprints noch die Verweise aus stories verlieren."""
+    monkeypatch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:3])
     monkeypatch.setattr(db, "DATA_DIR", tmp_path)
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "etappe.db")
     old = old_database(tmp_path, 2)
@@ -82,6 +84,25 @@ def test_geplante_sprints_behalten_alle_zuordnungen(tmp_path, monkeypatch):
     left = connection.execute("SELECT sprint_id FROM stories ORDER BY id")
     assert [row["sprint_id"] for row in left] == [3, None, None, 9]
     connection.close()
+
+
+def test_abgehakte_unteraufgaben_bekommen_ein_datum(tmp_path, monkeypatch):
+    """Der Tag der Story, sonst heute. Offene bleiben ohne Datum, auch in einer fertigen Story."""
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "etappe.db")
+    old = old_database(tmp_path, 3)
+    old.execute("INSERT INTO epics (id, user_id, title) VALUES (1, 1, 'E')")
+    old.executemany("INSERT INTO stories (id, user_id, epic_id, column_id, title, status, done_at) "
+                    "VALUES (?, 1, 1, ?, 'S', ?, ?)", [(1, 3, "done", "2026-01-05"), (2, 1, "todo", None)])
+    old.executemany("INSERT INTO subtasks (user_id, story_id, title, done) VALUES (1, ?, 'U', ?)",
+                    [(1, 1), (1, 0), (2, 1), (2, 0)])
+    old.commit()
+    old.close()
+    db.migrate()
+    connection = db.connect()
+    found = [row["done_at"] for row in connection.execute("SELECT done_at FROM subtasks ORDER BY id")]
+    connection.close()
+    assert found == ["2026-01-05", None, iso(0), None]
 
 
 @pytest.mark.parametrize("version", range(len(db.MIGRATIONS)))
