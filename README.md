@@ -50,6 +50,8 @@ Vor einer Freigabe ins Internet zusätzlich einen zweiten Faktor davorschalten, 
     docker compose cp app:/data/backups ./backups
     docker compose logs -f
 
+Backups liegen unter /data/backups und damit im selben Volume wie die Daten. Geht das Volume verloren, sind auch sie weg. `docker compose cp` legt deshalb eine Kopie außerhalb an. Alte Backups löscht Etappe nicht von selbst.
+
 `docker compose down -v` löscht das Volume und damit alle Daten. Ohne `-v` bleiben sie erhalten.
 
 ## Wiederherstellen
@@ -60,10 +62,16 @@ Vor einer Freigabe ins Internet zusätzlich einen zweiten Faktor davorschalten, 
 
 ## Aktualisieren
 
-Vorher ein Backup anlegen, siehe Verwaltung. Das Schema wird beim Start angepasst, zurück zur alten Version geht es nur mit dem Backup.
+    docker compose pull && docker compose up -d
+
+Das Schema wird beim Start angepasst. Steht dabei eine Änderung an, legt Etappe vorher selbst ein Backup an, zum Beispiel `/data/backups/etappe-2027-01-02-101500-schema-3.db`. Die Zahl am Ende ist die bisherige Schemaversion. Scheitert das Backup, etwa weil der Platz fehlt, startet die neue Version nicht und die Daten bleiben unverändert. Den Grund zeigt `docker compose logs app`.
+
+Zurück zur alten Version geht es nach einer Änderung am Schema nur mit diesem Backup: erst mit `docker compose cp` herausholen, dann wie unter Wiederherstellen einspielen und in .env mit `ETAPPE_VERSION` den alten Stand festlegen.
+
+Das automatische Backup liegt im selben Volume und ersetzt keine Kopie außerhalb. Die vor dem Aktualisieren anlegen:
 
     docker compose exec app python manage.py backup
-    docker compose pull && docker compose up -d
+    docker compose cp app:/data/backups ./backups
 
 Wer Etappe bisher selbst gebaut hat, ersetzt vorher einmal die compose.yaml durch die aus diesem Repo. Die Daten im Volume bleiben erhalten.
 

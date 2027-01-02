@@ -2,12 +2,11 @@ import argparse
 import getpass
 import sqlite3
 import sys
-from datetime import datetime
 
 from werkzeug.security import generate_password_hash
 
 import auth
-from db import DATA_DIR, add_default_columns, connect, migrate
+from db import add_default_columns, connect, migrate, write_backup
 
 
 def ask_password():
@@ -44,16 +43,6 @@ def set_password(db, name):
     print("Passwort geändert, alle Sitzungen beendet.")
 
 
-def backup(db):
-    folder = DATA_DIR / "backups"
-    folder.mkdir(exist_ok=True)
-    path = folder / f"etappe-{datetime.now():%Y-%m-%d-%H%M%S}.db"
-    target = sqlite3.connect(path)
-    db.backup(target)
-    target.close()
-    print(path)
-
-
 def main():
     parser = argparse.ArgumentParser(prog="manage.py")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -69,7 +58,7 @@ def main():
         elif options.command == "set-password":
             set_password(db, options.name)
         else:
-            backup(db)
+            print(write_backup(db))
     except ValueError as error:
         sys.exit(str(error))
     finally:

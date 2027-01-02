@@ -1,6 +1,8 @@
 import os
 import sqlite3
 import time
+from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
@@ -161,19 +163,52 @@ def schema_version(db):
     return db.execute("PRAGMA user_version").fetchone()[0]
 
 
+def write_backup(db, suffix=""):
+    """Schreibt erst nach .part und benennt dann um: Was auf .db endet, ist vollständig. Wer .part anlegt, hat den Namen
+    für sich. Ist er in dieser Sekunde schon vergeben, geht es mit der nächsten weiter."""
+    folder = DATA_DIR / "backups"
+    folder.mkdir(exist_ok=True)
+    while True:
+        path = folder / f"etappe-{datetime.now():%Y-%m-%d-%H%M%S}{suffix}.db"
+        part = path.with_suffix(".part")
+        try:
+            part.touch(exist_ok=False)
+        except FileExistsError:
+            time.sleep(0.1)
+            continue
+        if path.exists():
+            part.unlink()
+            time.sleep(0.1)
+            continue
+        try:
+            with closing(sqlite3.connect(part)) as target:
+                db.backup(target)
+            part.rename(path)
+            return path
+        except BaseException:
+            for leftover in folder.glob(f"{part.name}*"):
+                leftover.unlink()
+            raise
+
+
 def migrate():
-    """Server und manage.py dürfen gleichzeitig starten: Was ansteht, entscheidet erst die Version unter der Sperre."""
+    """Server und manage.py dürfen gleichzeitig starten: Was ansteht, entscheidet erst die Version unter der Sperre.
+    Sie gilt für Backup und alle Schritte zusammen, sonst sähe der andere einen Zwischenstand und sicherte den."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     db = connect()
     try:
         enable_wal(db)
         db.execute("PRAGMA foreign_keys = OFF")  # sonst leert DROP TABLE die Verweise auf eine neu aufgebaute Tabelle
         db.autocommit = True  # sonst schließt executescript die offene Transaktion und gibt die Sperre frei
-        while schema_version(db) < len(MIGRATIONS):
+        if schema_version(db) < len(MIGRATIONS):
             db.execute("BEGIN IMMEDIATE")
             version = schema_version(db)
-            if version < len(MIGRATIONS):
-                db.executescript(f"{MIGRATIONS[version]};PRAGMA user_version = {version + 1};")
+            if 0 < version < len(MIGRATIONS):
+                # Eigene Verbindung: Solange db die Sperre hält, wartet db.backup() endlos
+                with closing(connect()) as reader:
+                    write_backup(reader, f"-schema-{version}")
+            for number, script in enumerate(MIGRATIONS[version:], start=version + 1):
+                db.executescript(f"{script};PRAGMA user_version = {number};")
             db.execute("COMMIT")
     finally:
         db.close()

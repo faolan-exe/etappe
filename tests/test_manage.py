@@ -20,6 +20,7 @@ assert db.execute("SELECT count(*) FROM board_columns").fetchone()[0] == 3
 db.execute("INSERT INTO sessions VALUES ('t', 1, 9999999999)"); db.commit()
 run("set-password", "a")
 assert db.execute("SELECT count(*) FROM sessions").fetchone()[0] == 0
+assert not os.path.exists({str(tmp_path / 'backups')!r})
 run("backup")
 copy = next(__import__("pathlib").Path({str(tmp_path)!r}, "backups").glob("*.db"))
 assert sqlite3.connect(copy).execute("SELECT username FROM users").fetchall() == [("a",)]

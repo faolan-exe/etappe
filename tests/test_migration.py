@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -20,6 +21,24 @@ def old_database(folder, version):
         db.add_default_columns(connection, 1)
     connection.commit()
     return connection
+
+
+def backups(folder):
+    return sorted((folder / "backups").glob("*"))
+
+
+def content(path):
+    connection = sqlite3.connect(path)
+    found = list(connection.iterdump()), connection.execute("PRAGMA user_version").fetchone()[0]
+    connection.close()
+    return found
+
+
+@pytest.fixture
+def folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "etappe.db")
+    return tmp_path
 
 
 def test_existing_stories_keep_their_status(tmp_path, monkeypatch):
@@ -116,6 +135,8 @@ def test_server_und_manage_duerfen_gleichzeitig_migrieren(tmp_path, version):
                 for _ in range(4)]
         errors = [run.communicate()[1].strip().splitlines()[-1:] for run in runs]
         assert not any(errors), errors
+        # Nur wer wirklich migriert, legt ein Backup an, und zwar mit dem Stand vor dem ersten Schritt
+        assert [content(path)[1] for path in backups(folder)] == ([version] if version else [])
         connection = sqlite3.connect(folder / "etappe.db")
         assert connection.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
         users, columns = (connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
@@ -128,13 +149,94 @@ def test_abgebrochene_migration_hinterlaesst_nichts(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DATA_DIR", tmp_path)
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "etappe.db")
     complete = db.MIGRATIONS
+    old_database(tmp_path, 2).close()
+    before = content(tmp_path / "etappe.db")
     monkeypatch.setattr(db, "MIGRATIONS", [*complete, "CREATE TABLE halb (id INTEGER); INSERT INTO fehlt VALUES (1);"])
     with pytest.raises(sqlite3.OperationalError, match="fehlt"):
         db.migrate()
+    # Auch die Schritte davor sind zurückgenommen, die bisherige Version läuft also ohne Wiederherstellen weiter
+    assert content(tmp_path / "etappe.db") == before
     connection = sqlite3.connect(tmp_path / "etappe.db")
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == len(complete)
-    assert not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'halb'").fetchall()
     monkeypatch.setattr(db, "MIGRATIONS", [*complete, "CREATE TABLE halb (id INTEGER);"])
     db.migrate()
     assert connection.execute("PRAGMA user_version").fetchone()[0] == len(complete) + 1
     connection.close()
+
+
+@pytest.mark.parametrize("version", range(1, len(db.MIGRATIONS)))
+def test_backup_enthaelt_den_stand_vor_der_migration(folder, version):
+    old_database(folder, version).close()
+    before = content(folder / "etappe.db")
+    db.migrate()
+    [path] = backups(folder)
+    assert re.fullmatch(rf"etappe-\d{{4}}-\d\d-\d\d-\d{{6}}-schema-{version}\.db", path.name)
+    assert content(path) == before
+    db.migrate()
+    assert backups(folder) == [path]
+
+
+def test_backup_enthaelt_auch_was_nur_im_wal_steht(folder):
+    old = old_database(folder, 2)
+    old.execute("PRAGMA journal_mode = WAL")
+    old.execute("PRAGMA wal_autocheckpoint = 0")
+    old.execute("INSERT INTO epics (user_id, title) VALUES (1, 'Nur im WAL')")
+    old.commit()
+    db.migrate()
+    old.close()
+    assert any("Nur im WAL" in line for line in content(backups(folder)[0])[0])
+
+
+def test_neue_und_aktuelle_datenbank_bekommen_kein_backup(folder):
+    db.migrate()
+    db.migrate()
+    assert not (folder / "backups").exists()
+
+
+def test_ohne_rechte_fuer_das_backup_keine_migration(folder):
+    old_database(folder, 2).close()
+    before = content(folder / "etappe.db")
+    (folder / "backups").write_text("kein Ordner")
+    with pytest.raises(OSError):
+        db.migrate()
+    assert content(folder / "etappe.db") == before
+
+
+def test_ohne_platz_keine_migration_und_kein_halbes_backup(folder, monkeypatch):
+    old = old_database(folder, 2)
+    old.executemany("INSERT INTO epics (user_id, title) VALUES (1, ?)", [("x" * 1000,)] * 200)
+    old.commit()
+    old.close()
+    before = content(folder / "etappe.db")
+    connect = sqlite3.connect
+
+    def small_disk(path, **options):
+        connection = connect(path, **options)
+        if Path(path).parent.name == "backups":
+            connection.execute("PRAGMA max_page_count = 10")
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", small_disk)
+    with pytest.raises(sqlite3.OperationalError, match="full"):
+        db.migrate()
+    monkeypatch.undo()
+    assert content(folder / "etappe.db") == before
+    assert backups(folder) == []
+
+
+def test_vorhandenes_backup_wird_nicht_ueberschrieben(folder):
+    db.migrate()
+    connection = db.connect()
+    paths = [db.write_backup(connection) for _ in range(3)]
+    connection.close()
+    assert len(set(paths)) == 3
+    assert backups(folder) == sorted(paths)
+
+
+def test_gleichzeitige_backups_kommen_sich_nicht_in_die_quere(folder):
+    db.migrate()
+    code = "import db; c = db.connect(); print(db.write_backup(c).name)"
+    runs = [subprocess.Popen([sys.executable, "-c", code], cwd=Path(db.__file__).parent, text=True,
+                             env={**os.environ, "DATA_DIR": str(folder)}, stdout=subprocess.PIPE) for _ in range(4)]
+    names = sorted(run.communicate()[0].strip() for run in runs)
+    assert len(set(names)) == 4
+    assert [path.name for path in backups(folder)] == names
