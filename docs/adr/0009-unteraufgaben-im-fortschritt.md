@@ -1,6 +1,6 @@
 # 0009: Unteraufgaben zählen im Fortschritt des Sprints
 
-- Status: vorgeschlagen
+- Status: angenommen
 - Datum: 2027-01-02
 
 ## Kontext
