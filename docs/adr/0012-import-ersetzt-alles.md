@@ -1,6 +1,6 @@
 # 0012: Import ersetzt alles
 
-- Status: vorgeschlagen
+- Status: angenommen
 - Datum: 2027-01-02
 
 ## Kontext
