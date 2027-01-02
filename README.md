@@ -21,6 +21,7 @@ Danach http://IP-DES-SERVERS:8080 öffnen. Es gibt kein Standardpasswort und kei
 - Im Backlog zieht man Stories in einen Sprint, zwischen Sprints und zurück. Ohne Ziehen geht es über die Auswahl „Sprint“ in der Story.
 - „Sprint anlegen“ im Backlog plant kommende Sprints, auch während einer läuft. Gestartet wird von Hand, sobald der laufende abgeschlossen ist. Dessen offene Stories gehen auf Wunsch in den nächsten.
 - Ein Klick auf einen Namen unter „Frühere Sprints“ zeigt den abgeschlossenen Sprint mit Ergebnis und Stories. In schmalen Fenstern steht der Kasten unter dem Board und unter dem Backlog.
+- In einem Epic blendet „Fertige ausblenden“ die fertigen Stories aus und wieder ein. Die Wahl gilt für alle Epics in diesem Browser.
 - Verschobene Stories lassen sich über die Meldung unten zurückholen.
 - Tastenkürzel zeigt die Taste `?`.
 

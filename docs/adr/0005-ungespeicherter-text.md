@@ -1,6 +1,6 @@
 # 0005: Ungespeicherter Text bleibt im Arbeitsspeicher
 
-- Status: vorgeschlagen
+- Status: angenommen
 - Datum: 2026-12-28
 
 ## Kontext

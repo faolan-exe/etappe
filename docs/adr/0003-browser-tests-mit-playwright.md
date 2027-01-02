@@ -1,6 +1,6 @@
 # 0003: Browser-Tests mit Playwright
 
-- Status: vorgeschlagen
+- Status: angenommen
 - Datum: 2026-12-28
 
 ## Kontext

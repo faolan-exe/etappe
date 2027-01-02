@@ -1,6 +1,6 @@
 # 0004: Datumsangaben nur von 2000 bis 2100
 
-- Status: vorgeschlagen
+- Status: angenommen
 - Datum: 2026-12-28
 
 ## Kontext

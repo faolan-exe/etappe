@@ -45,6 +45,7 @@ def address(page):
 def test_zeigt_zeitraum_ziel_ergebnis_und_stories(api, old, open_page):
     page = open_page(f"sprint/{old['sprint']}")
     expect(page.locator("#main h1")).to_have_text("Alt")
+    expect(page).to_have_title("Alt – Etappe")
     dates, today = page.evaluate("[spanDates(state.sprints[0]).join(' bis '), shortDate(isoDate())]")
     expect(page.locator("#main .head")).to_contain_text(f"{dates}, abgeschlossen am {today}")
     expect(page.locator("#main .goal")).to_have_text("Beet fertig")

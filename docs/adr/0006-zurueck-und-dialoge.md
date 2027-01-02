@@ -1,6 +1,6 @@
 # 0006: Zurück schließt zuerst den Dialog
 
-- Status: vorgeschlagen
+- Status: angenommen
 - Datum: 2026-12-28
 
 ## Kontext
