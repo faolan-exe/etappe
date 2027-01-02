@@ -1,6 +1,6 @@
 # 0007: Story als eigene Ansicht
 
-- Status: vorgeschlagen
+- Status: angenommen
 - Datum: 2026-12-29
 
 ## Kontext

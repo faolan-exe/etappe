@@ -1,6 +1,6 @@
 # 0008: Sprints im Voraus planen
 
-- Status: vorgeschlagen
+- Status: angenommen
 - Datum: 2026-12-30
 
 ## Kontext
