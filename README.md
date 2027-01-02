@@ -55,7 +55,7 @@ Vor einer Freigabe ins Internet zusätzlich einen zweiten Faktor davorschalten, 
     docker compose cp app:/data/backups ./backups
     docker compose logs -f
 
-Backups liegen unter /data/backups und damit im selben Volume wie die Daten. Geht das Volume verloren, sind auch sie weg. `docker compose cp` legt deshalb eine Kopie außerhalb an. Alte Backups löscht Etappe nicht von selbst.
+Backups liegen unter /data/backups und damit im selben Volume wie die Daten. Geht das Volume verloren, sind auch sie weg. `docker compose cp` legt deshalb eine Kopie außerhalb an. Von den Backups, die Etappe selbst anlegt, bleiben die letzten zehn vor einer Änderung am Schema und die letzten zehn vor einem Import. Mit `manage.py backup` angelegte löscht Etappe nie.
 
 Vor jedem Import in der Oberfläche legt Etappe selbst ein Backup an, erkennbar am Namen, zum Beispiel `etappe-2027-01-02-101500-import.db`. Es enthält die Daten aller Benutzer. Scheitert es, wird nicht importiert.
 

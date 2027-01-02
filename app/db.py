@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 import time
 from contextlib import closing
@@ -8,6 +9,7 @@ from pathlib import Path
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 DB_PATH = DATA_DIR / "etappe.db"
 LOCK_SECONDS = 10
+KEEP_BACKUPS = 10
 
 MIGRATIONS = [
     """
@@ -165,7 +167,8 @@ def schema_version(db):
 
 def write_backup(db, suffix=""):
     """Schreibt erst nach .part und benennt dann um: Was auf .db endet, ist vollständig. Wer .part anlegt, hat den Namen
-    für sich. Ist er in dieser Sekunde schon vergeben, geht es mit der nächsten weiter."""
+    für sich. Ist er in dieser Sekunde schon vergeben, geht es mit der nächsten weiter. suffix nennt bei automatischen
+    Backups den Anlass, von ihnen bleiben nur die letzten."""
     folder = DATA_DIR / "backups"
     folder.mkdir(exist_ok=True)
     while True:
@@ -184,11 +187,26 @@ def write_backup(db, suffix=""):
             with closing(sqlite3.connect(part)) as target:
                 db.backup(target)
             part.rename(path)
-            return path
         except BaseException:
             for leftover in folder.glob(f"{part.name}*"):
                 leftover.unlink()
             raise
+        if suffix:
+            drop_old_backups(path, suffix)
+        return path
+
+
+def drop_old_backups(newest, suffix):
+    """Zählt je Anlass: Startet der Container nach einer gescheiterten Migration immer wieder neu, verdrängt das keine
+    Backups vor einem Import. newest bleibt immer, auch wenn die Uhr zurückgestellt wurde."""
+    kind = {"import": "import", "schema": r"schema-\d+"}[suffix.split("-")[1]]
+    name = re.compile(rf"etappe-\d{{4}}-\d\d-\d\d-\d{{6}}-{kind}\.db")
+    old = sorted(path for path in newest.parent.iterdir() if name.fullmatch(path.name) and path != newest)
+    for path in old[:-(KEEP_BACKUPS - 1)]:
+        try:
+            path.unlink()
+        except OSError:  # Das neue Backup ist da, daran soll weder Start noch Import scheitern
+            pass
 
 
 def migrate():

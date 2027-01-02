@@ -30,6 +30,6 @@ Der JSON-Export unter „Mehr“ ließ sich nicht wieder einlesen. Ein Import mu
 
 - Ein neues Feld in einer der Tabellen muss auch in app/importer.py stehen, sonst lehnt der Import den eigenen Export ab. Das fällt in tests/test_import.py auf. Ältere Exporte ohne das Feld brauchen eine Regel oder eine neue Version.
 - Zurücknehmen lässt sich ein Import nur mit einem vorher gemachten Export oder über das Backup. Das spielt zurück, wer den Server verwaltet, und zwar für alle Benutzer.
-- Jeder Import legt ein Backup der ganzen Datenbank an. Alte werden nicht gelöscht.
+- Jeder Import legt ein Backup der ganzen Datenbank an. Die letzten zehn davon bleiben ([ADR 10](0010-backup-vor-migration.md)).
 - Während Backup und Ersetzen warten andere Schreibzugriffe, höchstens 10 Sekunden.
 - Bei gleicher Position entscheidet die ID über die Reihenfolge. Bekommt ein solcher Eintrag eine neue, kann er den Platz mit dem anderen tauschen.

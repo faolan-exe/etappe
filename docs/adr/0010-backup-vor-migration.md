@@ -15,13 +15,14 @@ Das Schema wird beim Start angepasst, zurück geht es nur mit einem Backup ([ADR
 - Geschrieben wird erst in eine Datei mit der Endung `.part`, dann umbenannt. Was auf `.db` endet, ist vollständig. Ein vorhandenes Backup wird nie überschrieben. `manage.py backup` nutzt dieselbe Funktion.
 - Backup und alle anstehenden Schritte laufen unter einer einzigen Sperre und in einer Transaktion. Bisher hatte jeder Schritt seine eigene. Ein zweiter Prozess hätte dazwischen einen Zwischenstand gesehen und gesichert, auch bei einer neuen Datenbank.
 - Das Backup liest über eine zweite Verbindung. `Connection.backup` wartet endlos, wenn die eigene Verbindung die Schreibsperre hält. Die zweite sieht im WAL-Modus den Stand vor der Migration, und wegen der Sperre kann ihn niemand mehr ändern.
-- Alte Backups werden nicht automatisch gelöscht.
+- Von den automatischen Backups bleiben die letzten zehn, getrennt gezählt für Migrationen und Importe ([ADR 12](0012-import-ersetzt-alles.md)). Aufgeräumt wird erst, wenn das neue fertig ist. Mit `manage.py backup` angelegte und fremde Dateien werden nie gelöscht.
 
 ## Verworfene Alternativen
 
 - Backup vor der Sperre: Zwischen Backup und Migration könnte noch jemand schreiben, und zwei Prozesse legten beide eines an.
 - Die Datei kopieren: Was nur im WAL steht, würde fehlen.
 - Eine Transaktion je Schritt beibehalten und gleichzeitige Starts über eine Sperrdatei trennen: eine zweite Sperre neben der von SQLite.
+- Alle automatischen Backups zusammen zählen: Startet der Container nach einer gescheiterten Migration immer wieder neu, legt jeder Versuch ein Backup an. Nach zehn Neustarts wären alle Backups vor einem Import weg.
 
 ## Folgen
 
@@ -29,7 +30,3 @@ Das Schema wird beim Start angepasst, zurück geht es nur mit einem Backup ([ADR
 - Das Backup liegt im selben Volume wie die Daten und ersetzt keine Kopie außerhalb.
 - Während Backup und Migration warten andere Prozesse auf die Sperre, höchstens 10 Sekunden. Dauert es länger, brechen sie ab und müssen neu gestartet werden.
 - Wird der Prozess während des Backups hart beendet, bleibt eine Datei mit der Endung `.part` liegen. Sie kann gelöscht werden.
-
-## Offene Fragen
-
-- Scheitert eine Migration dauerhaft, startet Docker den Container wegen `restart: always` immer wieder, und jeder Versuch legt ein weiteres Backup an. Soll es dafür eine Grenze geben?
