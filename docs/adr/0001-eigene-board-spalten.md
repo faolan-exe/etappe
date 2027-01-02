@@ -32,3 +32,11 @@ Das Board hatte die festen Spalten To do, In Arbeit und Fertig. Eigene Spalten s
 - Eine Anfrage darf `done_at` mitschicken, aber nur zusammen mit dem Wechsel aus einer nicht fertigen in eine fertige Spalte, über `PATCH /api/stories/<id>` oder `/api/order`. Ohne Angabe gilt wie bisher heute.
 - Das Datum muss gültig sein, in den Jahren 2000 bis 2100 liegen ([ADR 4](0004-datumsbereich.md)) und darf nicht in der Zukunft liegen. Heute ist erlaubt.
 - Alles andere lehnt der Server mit 400 ab: ohne Spaltenwechsel, mit offener Zielspalte, beim Anlegen und beim Wechsel zwischen zwei fertigen Spalten, bei dem das Datum ohnehin stehen bleibt.
+
+## Ergänzung vom 2027-01-02: Rückfrage vor dem Verlust des Fertig-Datums
+
+Wer eine fertige Spalte auf offen oder in Arbeit umstellte oder sie löschte und ihre Stories in eine nicht fertige Spalte schob, verlor ohne Hinweis das `done_at` aller Stories darin. Zurückstellen trägt das heutige Datum ein, das alte ist weg.
+
+- Vorher kommt eine Rückfrage, sobald mindestens eine Story ihr Fertig-Datum verlöre. Sie nennt die Zahl der Stories und sagt, wenn welche aus abgeschlossenen Sprints dabei sind. Abbrechen ändert nichts und behält die Eingaben.
+- Keine Rückfrage kommt bei einer Spalte ohne fertige Stories, beim Wechsel von fertig nach fertig und bei allen anderen Wechseln. Auch nicht bei der letzten fertigen Spalte: Der Server lehnt das ab, es geht also nichts verloren.
+- Gefragt wird nur in der Oberfläche. Die Routen und die Regel für `done_at` bleiben, wie sie sind.
