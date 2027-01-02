@@ -120,6 +120,12 @@ MIGRATIONS = [
     ALTER TABLE sprints_new RENAME TO sprints;
     CREATE UNIQUE INDEX one_active_sprint ON sprints(user_id) WHERE state = 'active';
     """,
+    # Wann schon abgehakte Unteraufgaben erledigt wurden, ist nicht bekannt: Es gilt der Tag der Story, sonst heute.
+    """
+    ALTER TABLE subtasks ADD COLUMN done_at TEXT;
+    UPDATE subtasks SET done_at = coalesce(
+        (SELECT s.done_at FROM stories s WHERE s.id = subtasks.story_id), date('now', 'localtime')) WHERE done = 1;
+    """,
 ]
 
 DEFAULT_COLUMNS = (("To do", "todo"), ("In Arbeit", "doing"), ("Fertig", "done"))

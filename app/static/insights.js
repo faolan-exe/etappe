@@ -5,6 +5,7 @@
 function insights(route) {
   const sprint = activeSprint();
   const planned = sprint ? sprintStories(sprint) : [];
+  const work = workItems(planned);
   const epic = route.match(/^epic\/(\d+)$/);
   if (route === "settings" || /^story\/\d+$/.test(route)) return [];
   if (epic) {
@@ -12,7 +13,7 @@ function insights(route) {
     return [progressBox("Fortschritt", stories), dueBox(stories), recentBox(stories)].filter(Boolean);
   }
   if (route === "sprint") {
-    return [sprint && progressBox("Fortschritt", planned), sprint && burndownBox(sprint, planned),
+    return [sprint && progressBox("Fortschritt", planned, work), sprint && burndownBox(sprint, work),
       planned.length > 0 && epicBox(planned), sprint && dueBox(planned), historyBox()].filter(Boolean);
   }
   if (route === "backlog") return [sprint && loadBox(planned), dueBox(state.stories), historyBox()].filter(Boolean);
@@ -23,7 +24,18 @@ function box(title, ...content) {
   return h("section", { class: "box" }, h("h2", null, title), content);
 }
 
-const inCategory = (stories, category) => stories.filter((story) => story.status === category);
+// Was im Sprint als Arbeit zählt: jede Unteraufgabe einzeln, eine Story ohne Unteraufgaben als eine Aufgabe.
+// Mit der Story ist auch fertig, was in ihr noch offen war. Es gilt der frühere der beiden Tage.
+const workItems = (stories) => stories.flatMap((story) => {
+  const subs = subsOf(story.id);
+  if (!subs.length) return [{ status: story.status, done_at: story.done_at }];
+  return subs.map((sub) => ({
+    status: sub.done ? "done" : story.status,
+    done_at: [sub.done_at, story.done_at].filter(Boolean).sort()[0] ?? null,
+  }));
+});
+
+const inCategory = (items, category) => items.filter((item) => item.status === category);
 
 function categoryCounts(stories) {
   return h("span", { class: "counts" }, CATEGORIES.map(([category, label]) => {
@@ -32,8 +44,8 @@ function categoryCounts(stories) {
   }));
 }
 
-function progressBar(stories) {
-  const parts = [...CATEGORIES].reverse().map(([category, label]) => [category, label, inCategory(stories, category).length]);
+function progressBar(items) {
+  const parts = [...CATEGORIES].reverse().map(([category, label]) => [category, label, inCategory(items, category).length]);
   const text = parts.map(([, label, count]) => `${label} ${count}`).join(", ");
   return [
     h("div", { class: "stack", role: "img", "aria-label": text }, parts.filter(([, , count]) => count).map(([category, label, count]) => {
@@ -46,10 +58,11 @@ function progressBar(stories) {
   ];
 }
 
-function progressBox(title, stories) {
+function progressBox(title, stories, items = stories) {
   if (!stories.length) return box(title, h("p", { class: "muted small" }, "Noch keine Stories."));
   const points = pointSum(stories);
-  return box(title, progressBar(stories),
+  return box(title, progressBar(items),
+    items !== stories && stories.some((story) => subsOf(story.id).length) && h("p", { class: "muted small" }, "Unteraufgaben zählen einzeln."),
     points > 0 && h("p", { class: "muted small num" }, `${pointSum(inCategory(stories, "done"))} von ${plural(points, "Story Point", "Story Points")} fertig`));
 }
 
@@ -67,7 +80,7 @@ function sprintBox(sprint, stories) {
   return h("section", { class: "box" },
     h("h2", null, h("a", { href: "#/sprint" }, sprint.name), h("span", { class: "muted small" }, timing(sprint))),
     sprint.goal && h("p", null, sprint.goal),
-    stories.length ? progressBar(stories) : h("p", { class: "muted small" }, "Noch keine Stories."));
+    stories.length ? progressBar(workItems(stories)) : h("p", { class: "muted small" }, "Noch keine Stories."));
 }
 
 function storyLinks(stories, note) {
@@ -137,10 +150,10 @@ function svg(tag, attributes, ...children) {
   return node;
 }
 
-// Offene Stories am Ende jedes Tages. Grundlage ist done_at der Stories, die jetzt im Sprint liegen:
-// später hinzugefügte oder entfernte Stories verändern also auch die Vergangenheit.
-function burndownPoints(sprint, stories, today = isoDate()) {
-  const left = (day) => stories.filter((story) => !story.done_at || story.done_at > day).length;
+// Offene Aufgaben (workItems) am Ende jedes Tages. Grundlage ist done_at der Aufgaben, die jetzt im Sprint liegen:
+// später hinzugefügte oder entfernte verändern also auch die Vergangenheit.
+function burndownPoints(sprint, items, today = isoDate()) {
+  const left = (day) => items.filter((item) => !item.done_at || item.done_at > day).length;
   const start = parseDate(sprint.start_date);
   const points = [{ day: null, left: left(isoDate(-1, start)) }];
   for (let offset = 0; ; offset += 1) {
@@ -150,11 +163,11 @@ function burndownPoints(sprint, stories, today = isoDate()) {
   }
 }
 
-function burndownBox(sprint, stories) {
-  if (!stories.length || daysUntil(sprint.start_date) > 0) return null;
-  const points = burndownPoints(sprint, stories);
+function burndownBox(sprint, items) {
+  if (!items.length || daysUntil(sprint.start_date) > 0) return null;
+  const points = burndownPoints(sprint, items);
   const days = Math.round((parseDate(sprint.end_date) - parseDate(sprint.start_date)) / 86400000) + 1;
-  const total = stories.length;
+  const total = items.length;
   const [from, to] = spanDates(sprint);
   const area = { left: 24, right: 308, top: 12, bottom: 118 };
   const x = (index) => area.left + (index / days) * (area.right - area.left);
@@ -174,10 +187,11 @@ function burndownBox(sprint, stories) {
     cross.classList.toggle("on", index !== last);
   };
   const ticks = [...new Set([0, Math.round(total / 2), total])];
-  const chart = svg("svg", { viewBox: "0 0 316 138", class: "burndown", role: "img", "aria-label": `Burndown: ${points[last].left} von ${total} Stories offen, ${timing(sprint)}` },
+  const chart = svg("svg", { viewBox: "0 0 316 138", class: "burndown", role: "img", "aria-label": `Burndown: ${points[last].left} von ${total} Aufgaben offen, ${timing(sprint)}` },
     ...ticks.flatMap((tick) => [svg("line", { class: "grid-line", x1: area.left, x2: area.right, y1: y(tick), y2: y(tick) }), text(area.left - 6, y(tick) + 4, "end", String(tick))]),
     text(area.left, 134, "start", from), text(area.right, 134, "end", to),
-    svg("line", { class: "ideal", x1: x(0), y1: y(total), x2: x(days), y2: y(0) }),
+    // Was schon vor dem Start erledigt war, etwa in übernommenen Stories, gehört nicht zum Tempo dieses Sprints
+    svg("line", { class: "ideal", x1: x(0), y1: y(points[0].left), x2: x(days), y2: y(0) }),
     cross, svg("polyline", { class: "series", points: points.map((point, index) => `${x(index)},${y(point.left)}`).join(" ") }), dot);
   chart.addEventListener("pointermove", (event) => {
     const box = chart.getBoundingClientRect();

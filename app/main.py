@@ -309,6 +309,13 @@ def column_fields(column, story=None):
     return {"column_id": column["id"], "status": column["category"], "done_at": done_at}
 
 
+def past_day(value):
+    value = day(value)
+    if value > date.today().isoformat():
+        raise ValueError("Das Fertig-Datum liegt in der Zukunft.")
+    return value
+
+
 def move_fields(data, story):
     """Wechsel der Spalte. done_at darf nur mitkommen, wenn die Story dabei fertig wird: So behält sie beim
     Zurücknehmen ihr altes Datum."""
@@ -318,9 +325,7 @@ def move_fields(data, story):
     if "done_at" in data:
         if fields.get("status") != "done" or story["status"] == "done":
             raise ValueError("Das Fertig-Datum gibt es nur beim Wechsel in eine fertige Spalte.")
-        fields["done_at"] = day(data["done_at"])
-        if fields["done_at"] > date.today().isoformat():
-            raise ValueError("Das Fertig-Datum liegt in der Zukunft.")
+        fields["done_at"] = past_day(data["done_at"])
     return fields
 
 
@@ -404,16 +409,30 @@ def update_story(item_id):
     return result()
 
 
+def check_fields(done, sub=None):
+    """done_at ist der Tag des Abhakens. Noch einmal abhaken ändert ihn nicht, Zurücknehmen löscht ihn."""
+    done_at = None
+    if done:
+        done_at = sub["done_at"] if sub and sub["done"] else date.today().isoformat()
+    return {"done": int(done), "done_at": done_at}
+
+
 @app.post("/api/subtasks")
 def create_subtask():
+    """done_at darf nur mit done mitkommen: So behält eine gelöschte Unteraufgabe beim Zurückholen ihr Datum."""
     data = body()
     story = owned("stories", data.get("story_id"))
+    checked = check_fields(boolean(data.get("done", False)))
+    if "done_at" in data:
+        if not checked["done"]:
+            raise ValueError("Das Fertig-Datum gibt es nur bei erledigten Unteraufgaben.")
+        checked["done_at"] = past_day(data["done_at"])
     with g.db:
         new_id = insert("subtasks", {
             "story_id": story["id"],
             "title": text(data, "title", 300, True),
-            "done": int(boolean(data.get("done", False))),
             "position": next_position("subtasks"),
+            **checked,
         })
         if "after" in data:
             place_subtask(story["id"], new_id, data["after"])
@@ -435,12 +454,12 @@ def place_subtask(story_id, item_id, after):
 @app.patch("/api/subtasks/<int:item_id>")
 def update_subtask(item_id):
     data = body()
-    owned("subtasks", item_id)
+    sub = owned("subtasks", item_id)
     fields = {}
     if "title" in data:
         fields["title"] = text(data, "title", 300, True)
     if "done" in data:
-        fields["done"] = int(boolean(data["done"]))
+        fields.update(check_fields(boolean(data["done"]), sub))
     with g.db:
         change("subtasks", item_id, fields)
     return result()

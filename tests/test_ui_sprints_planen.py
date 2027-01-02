@@ -330,7 +330,7 @@ def test_board_und_infoleiste_zeigen_nur_den_laufenden(api, plan, open_page):
     expect(page.locator(".col.over")).to_have_count(0)
     expect(page.locator("#aside .stack")).to_have_attribute("aria-label", "Fertig 0, In Arbeit 0, Offen 2")
     expect(page.locator("#aside .burndown")).to_have_attribute(
-        "aria-label", "Burndown: 2 von 2 Stories offen, noch 7 Tage")
+        "aria-label", "Burndown: 2 von 2 Aufgaben offen, noch 7 Tage")
 
 
 def test_fruehere_sprints_nach_abschluss_sortiert(api, open_page):
